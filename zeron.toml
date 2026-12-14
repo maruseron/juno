@@ -1,0 +1,7 @@
+[project]
+entry = "src/juno.zn"
+source-roots = ["src"]
+output = "dist"
+
+[platform]
+stdlib = "compiled"
