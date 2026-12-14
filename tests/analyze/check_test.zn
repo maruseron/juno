@@ -1,0 +1,325 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+import parse.BinaryOp;
+import parse.DefDecl;
+import parse.Expr;
+import parse.Node;
+import parse.ParamDecl;
+import parse.Script;
+import scan.scan;
+import parse.parse;
+
+/// The reference script from docs/language.md.
+let cleanLogs: String =
+    "script clean_logs \"Delete logs older than N days\"\n" +
+    "\n" +
+    "param dir:  Path = \".\"\n" +
+    "param days: Int  = 30\n" +
+    "\n" +
+    "def stale(f: File) -> Bool =\n" +
+    "  f.ext is \"log\" and f.modified < now() - days.days\n" +
+    "\n" +
+    "dir |> files recursive = true |> filter stale |> map delete\n";
+
+@Test
+public fn checksTheCleanLogsScript(): Unit performs TestFailure {
+    let outcome = checked(cleanLogs);
+    assertFalse(failed(outcome), "the script must check: " + problem(outcome));
+    let script = scriptOf(outcome);
+    assertEquals("List Unit", show(script.kind));
+    assertEquals("File -> Bool", show(defKind(script, "stale")));
+    assertEquals("Path", show(paramKind(script, "dir")));
+}
+
+/// A pipe is gone from the checked tree: the piped value is the first argument.
+@Test
+public fn resolvesEveryName(): Unit performs TestFailure {
+    let script = scriptOf(checked(cleanLogs));
+    // The checked tree keeps no argument names: every argument sits at its parameter.
+    assertEquals(
+        "(call map@builtin " +
+        "(call filter@builtin (call files@builtin dir@param true) stale@def) " +
+        "delete@builtin)",
+        renderChecked(script.action)
+    );
+}
+
+@Test
+public fn readsTheBodyOfADef(): Unit performs TestFailure {
+    let script = scriptOf(checked(cleanLogs));
+    assertEquals(
+        "(and (is (field f@local ext) \"log\") " +
+        "(< (field f@local modified) (- (call now@builtin) (field days@param days))))",
+        renderChecked(defBody(script, "stale"))
+    );
+}
+
+@Test
+public fn readsATypeFromThePlaceThatUsesALambda(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\n" +
+        "param dir: Path = \".\"\n" +
+        "\n" +
+        "dir |> files |> map (\\f -> f.ext) |> filter (\\s -> s is \"log\")\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    let script = scriptOf(outcome);
+    assertEquals("List Str", show(script.kind));
+    assertEquals(
+        "(lambda (s) (is s@local \"log\"))",
+        renderChecked(argumentAtPosition(script.action, 1))
+    );
+}
+
+@Test
+public fn readsANamedArgumentOutOfOrder(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\nparam dir: Path = \".\"\n\nfiles(dir = dir, recursive = true)\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("List File", show(scriptOf(outcome).kind));
+}
+
+@Test
+public fn fillsInAParamDefaultWithAStringLiteral(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\nparam dir: Path = \".\"\n\ndir\n");
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("Path", show(scriptOf(outcome).kind));
+}
+
+@Test
+public fn fillsInTheTypesOfAGenericDef(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\ndef keep(xs: List a) -> List a = xs\n\nkeep [1, 2]\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("List Int", show(scriptOf(outcome).kind));
+}
+
+@Test
+public fn rejectsAnUnknownName(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\nmissing\n");
+    assertTrue(failed(outcome), "an unknown name is an error");
+    assertEquals("2:1", problemPlace(outcome));
+}
+
+@Test
+public fn rejectsAWrongArgumentType(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\nfiles 1\n");
+    assertTrue(failed(outcome), "files needs a Path first");
+    assertEquals(
+        "\"files\" needs Path for \"dir\", but it receives Int",
+        problem(outcome)
+    );
+}
+
+@Test
+public fn rejectsATypeVariableInAParam(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\nparam xs: List a = []\n\nxs\n");
+    assertTrue(failed(outcome), "a param needs a full type");
+}
+
+@Test
+public fn rejectsAStringValueAsAPath(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\nparam text: Str = \".\"\nparam dir: Path = text\n\ndir\n"
+    );
+    assertTrue(failed(outcome), "a Str value is not a Path");
+}
+
+@Test
+public fn rejectsAWrongDefBody(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\ndef f(x: Int) -> Str = x\n\n1\n");
+    assertTrue(failed(outcome), "the body of f is Int, not Str");
+}
+
+@Test
+public fn rejectsTooManyArguments(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\nnow(1)\n");
+    assertTrue(failed(outcome), "now takes no argument");
+}
+
+@Test
+public fn rejectsAnEmptyListWithNoType(): Unit performs TestFailure {
+    let outcome = checked("script t \"d\"\n[]\n");
+    assertTrue(failed(outcome), "an empty list needs a type from somewhere");
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn checked(text: String): AnalyzeOutcome = analyze(parsed(text));
+
+fn parsed(text: String): Script = match (parse(scan(text).tokens).script) {
+    case Option.Some(script) -> script;
+    case Option.None() -> Script.new(
+        "",
+        "",
+        ArrayList<ParamDecl>.empty(),
+        ArrayList<DefDecl>.empty(),
+        Node.new(Expr.UnitValue(), 0, 0)
+    );
+};
+
+fn failed(outcome: AnalyzeOutcome): Boolean = match (outcome.error) {
+    case Option.Some(problem) -> true;
+    case Option.None() -> false;
+};
+
+fn problem(outcome: AnalyzeOutcome): String = match (outcome.error) {
+    case Option.Some(item) -> item.message;
+    case Option.None() -> "no problem";
+};
+
+fn problemPlace(outcome: AnalyzeOutcome): String = match (outcome.error) {
+    case Option.Some(item) -> item.line.toString() + ":" + item.column.toString();
+    case Option.None() -> "no problem";
+};
+
+fn scriptOf(outcome: AnalyzeOutcome): CheckedScript = match (outcome.script) {
+    case Option.Some(value) -> value;
+    case Option.None() -> CheckedScript.new(
+        "",
+        "",
+        ArrayList<CheckedParam>.empty(),
+        ArrayList<CheckedDef>.empty(),
+        ValueType.UnitType(),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral())
+    );
+};
+
+fn defKind(script: CheckedScript, name: String): ValueType {
+    for (let item in script.defs) {
+        if (item.name == name) return item.kind;
+    }
+    return ValueType.UnitType();
+}
+
+fn defBody(script: CheckedScript, name: String): Checked {
+    for (let item in script.defs) {
+        if (item.name == name) return item.body;
+    }
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+}
+
+fn paramKind(script: CheckedScript, name: String): ValueType {
+    for (let item in script.params) {
+        if (item.name == name) return item.kind;
+    }
+    return ValueType.UnitType();
+}
+
+/// The argument a call gives at this position, counting from zero.
+fn argumentAtPosition(node: Checked, index: Int): Checked = match (node.tree) {
+    case CheckedTree.Call(callee, args) -> argumentAt(args, index);
+    case _ -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+};
+
+fn argumentAt(args: ArrayList<CheckedArg>, index: Int): Checked {
+    let mut count = 0;
+    for (let item in args) {
+        if (count == index) return argumentValue(item);
+        count = count + 1;
+    }
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+}
+
+fn argumentValue(arg: CheckedArg): Checked = match (arg) {
+    case CheckedArg.CheckedPositional(value) -> value;
+    case CheckedArg.CheckedNamed(name, value) -> value;
+};
+
+fn renderChecked(value: Checked): String = match (value.tree) {
+    case CheckedTree.IntLiteral(number) -> number.toString();
+    case CheckedTree.FloatLiteral(number) -> number.toString();
+    case CheckedTree.StrLiteral(text) -> "\"" + text + "\"";
+    case CheckedTree.BoolLiteral(flag) -> if (flag) then "true" else "false";
+    case CheckedTree.UnitLiteral() -> "()";
+    case CheckedTree.Name(origin) -> originText(origin);
+    case CheckedTree.Call(callee, args) -> "(call " + renderChecked(callee) + argumentsText(args) + ")";
+    case CheckedTree.FieldRead(target, name) -> "(field " + renderChecked(target) + " " + name + ")";
+    case CheckedTree.FieldCall(target, name, args) ->
+        "(field-call " + renderChecked(target) + " " + name + argumentsText(args) + ")";
+    case CheckedTree.Binary(op, left, right) ->
+        "(" + opName(op) + " " + renderChecked(left) + " " + renderChecked(right) + ")";
+    case CheckedTree.Negate(operand) -> "(negate " + renderChecked(operand) + ")";
+    case CheckedTree.Not(operand) -> "(not " + renderChecked(operand) + ")";
+    case CheckedTree.If(condition, whenTrue, whenFalse) ->
+        "(if " + renderChecked(condition) + " " + renderChecked(whenTrue) + " " + renderChecked(whenFalse) + ")";
+    case CheckedTree.Let(name, kind, value, body) ->
+        "(let " + name + " = " + renderChecked(value) + " in " + renderChecked(body) + ")";
+    case CheckedTree.Lambda(params, body) ->
+        "(lambda (" + localsText(params) + ") " + renderChecked(body) + ")";
+    case CheckedTree.ListValue(items) -> "[" + nodesText(items) + "]";
+    case CheckedTree.RecordValue(fields) -> "{" + fieldsText(fields) + "}";
+};
+
+fn originText(origin: Origin): String = match (origin) {
+    case Origin.Param(name) -> name + "@param";
+    case Origin.Def(name) -> name + "@def";
+    case Origin.Local(name) -> name + "@local";
+    case Origin.Builtin(name) -> name + "@builtin";
+};
+
+fn argumentsText(args: ArrayList<CheckedArg>): String {
+    let mut text = "";
+    for (let item in args) text = text + " " + argumentText(item);
+    return text;
+}
+
+fn argumentText(arg: CheckedArg): String = match (arg) {
+    case CheckedArg.CheckedPositional(value) -> renderChecked(value);
+    case CheckedArg.CheckedNamed(name, value) -> name + "=" + renderChecked(value);
+};
+
+fn nodesText(items: ArrayList<Checked>): String {
+    let mut text = "";
+    for (let item in items) {
+        if (text.length() > 0) text = text + " ";
+        text = text + renderChecked(item);
+    }
+    return text;
+}
+
+fn localsText(params: ArrayList<CheckedLocal>): String {
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item.name;
+    }
+    return text;
+}
+
+fn fieldsText(fields: ArrayList<CheckedField>): String {
+    let mut text = "";
+    for (let item in fields) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item.name + "=" + renderChecked(item.value);
+    }
+    return text;
+}
+
+fn opName(op: BinaryOp): String = match (op) {
+    case BinaryOp.And() -> "and";
+    case BinaryOp.Or() -> "or";
+    case BinaryOp.Add() -> "+";
+    case BinaryOp.Subtract() -> "-";
+    case BinaryOp.Multiply() -> "*";
+    case BinaryOp.Divide() -> "/";
+    case BinaryOp.Remainder() -> "%";
+    case BinaryOp.EqualTo() -> "==";
+    case BinaryOp.NotEqualTo() -> "!=";
+    case BinaryOp.LessThan() -> "<";
+    case BinaryOp.LessOrEqual() -> "<=";
+    case BinaryOp.GreaterThan() -> ">";
+    case BinaryOp.GreaterOrEqual() -> ">=";
+    case BinaryOp.Is() -> "is";
+    case BinaryOp.IsNot() -> "is not";
+};

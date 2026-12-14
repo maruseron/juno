@@ -1,0 +1,66 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+import parse.BinaryOp;
+
+/// Where a name comes from. The interpreter reads values by this origin, so it never has
+/// to look a name up again.
+public type Origin =
+      Param(name: String)
+    | Def(name: String)
+    | Local(name: String)
+    | Builtin(name: String);
+
+/// One argument of a call, after the analyzer ordered it.
+public type CheckedArg =
+      CheckedPositional(value: Checked)
+    | CheckedNamed(name: String, value: Checked);
+
+/// One field of a record value.
+public type CheckedField = (name: String, value: Checked);
+
+/// One parameter of a short function.
+public type CheckedLocal = (name: String, kind: ValueType);
+
+/// One node of the checked tree, with the type the analyzer gave it.
+public type Checked = (kind: ValueType, tree: CheckedTree);
+
+/// The checked tree. It has the shape of the syntax tree, but every name is resolved and
+/// every node holds a value of `kind`.
+///
+/// A pipe does not appear here. `a |> f b` becomes a call with `a` as the first argument,
+/// because a stage receives the piped value in that position.
+public type CheckedTree =
+      IntLiteral(value: Int)
+    | FloatLiteral(value: Float)
+    | StrLiteral(value: String)
+    | BoolLiteral(value: Boolean)
+    | UnitLiteral
+    | Name(origin: Origin)
+    | Call(callee: Checked, args: ArrayList<CheckedArg>)
+    | FieldRead(target: Checked, name: String)
+    | FieldCall(target: Checked, name: String, args: ArrayList<CheckedArg>)
+    | Binary(op: BinaryOp, left: Checked, right: Checked)
+    | Negate(operand: Checked)
+    | Not(operand: Checked)
+    | If(condition: Checked, whenTrue: Checked, whenFalse: Checked)
+    | Let(name: String, kind: ValueType, value: Checked, body: Checked)
+    | Lambda(params: ArrayList<CheckedLocal>, body: Checked)
+    | ListValue(items: ArrayList<Checked>)
+    | RecordValue(fields: ArrayList<CheckedField>);
+
+/// One param of the script, with its checked default value.
+public type CheckedParam = (name: String, kind: ValueType, value: Checked);
+
+/// One def. `kind` is the function type of the def.
+public type CheckedDef = (name: String, kind: ValueType, body: Checked);
+
+/// One script: its header, its params, its defs, and its checked action.
+public type CheckedScript =
+    (name: String, description: String, params: ArrayList<CheckedParam>,
+     defs: ArrayList<CheckedDef>, kind: ValueType, action: Checked);
+
+public type AnalyzeError = (message: String, line: Int, column: Int);
+
+/// The script, or the first problem that stopped the check.
+public type AnalyzeOutcome = (script: Option<CheckedScript>, error: Option<AnalyzeError>);

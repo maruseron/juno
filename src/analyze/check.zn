@@ -1,0 +1,1299 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+import parse.Arg;
+import parse.BinaryOp;
+import parse.DefDecl;
+import parse.Expr;
+import parse.FieldType;
+import parse.FieldValue;
+import parse.Node;
+import parse.ParamDecl;
+import parse.Script;
+import parse.TypeRef;
+
+/// Resolves names, checks types, and builds the checked tree.
+///
+/// The check is bidirectional: a value is checked against the type the place expects. This
+/// is how a short function learns the types of its names, and how an empty list gets its
+/// item type. A stage stops at the first error, so `analyze` reports one error and no
+/// tree.
+public fn analyze(script: Script): AnalyzeOutcome {
+    let mut errors: &ArrayList<AnalyzeError> = ArrayList<AnalyzeError>.empty();
+    let checked = checkScript(script, errors);
+    if (errors.size > 0) {
+        let first = errors.at(0).getOrElse(AnalyzeError.new("the script did not check", 1, 1));
+        return AnalyzeOutcome.new(Option<CheckedScript>.None(), Option.Some(first));
+    }
+    return AnalyzeOutcome.new(Option.Some(checked), Option<AnalyzeError>.None());
+}
+
+// ---------------------------------------------------------------------------
+// Names in scope
+// ---------------------------------------------------------------------------
+
+/// One parameter of a call: its name, its type, and whether a script may leave it out.
+public type CallParam = (name: String, kind: ValueType, optional: Boolean);
+
+/// A name in scope. `params` is empty for a name that is not a function.
+public type Binding =
+    (name: String, kind: ValueType, origin: Origin, params: ArrayList<CallParam>);
+
+/// A call target: a def or a built-in step.
+type Target = (name: String, kind: ValueType, origin: Origin, params: ArrayList<CallParam>);
+
+/// A stage of a pipe: a name and the arguments written after it.
+type Stage = (name: String, args: ArrayList<Arg>);
+
+/// A source argument, with an empty name when it is positional.
+type ArgPair = (name: String, value: Node);
+
+/// One source argument placed at the parameter this index names.
+type Slot = (index: Int, value: Node);
+
+/// A generic type variable and the type it stands for at one call site.
+type TypeBinding = (name: String, kind: ValueType);
+
+fn emptyCallParams(): ArrayList<CallParam> = ArrayList<CallParam>.empty();
+
+fn emptyBinding(): Binding =
+    Binding.new("", ValueType.UnitType(), Origin.Local(""), emptyCallParams());
+
+fn lookupBinding(scope: &ArrayList<Binding>, name: String): Option<Binding> {
+    let mut index = scope.size - 1;
+    while (index > -1) {
+        let item = scope.at(index).getOrElse(emptyBinding());
+        if (item.name == name) return Option.Some(item);
+        index = index - 1;
+    }
+    return Option<Binding>.None();
+}
+
+fn hasName(scope: &ArrayList<Binding>, name: String): Boolean =
+    match (lookupBinding(scope, name)) {
+        case Option.Some(item) -> true;
+        case Option.None() -> false;
+    };
+
+fn bindingOf(scope: &ArrayList<Binding>, name: String): Binding =
+    match (lookupBinding(scope, name)) {
+        case Option.Some(item) -> item;
+        case Option.None() -> emptyBinding();
+    };
+
+fn copyInto(target: &ArrayList<Binding>, scope: &ArrayList<Binding>): Unit {
+    for (let item in scope) target.add(item);
+}
+
+/// A scope for a body: the names around it, then the names it adds.
+fn innerScope(scope: &ArrayList<Binding>): &ArrayList<Binding> {
+    let mut inner: &ArrayList<Binding> = ArrayList<Binding>.empty();
+    copyInto(inner, scope);
+    return inner;
+}
+
+// ---------------------------------------------------------------------------
+// The script
+// ---------------------------------------------------------------------------
+
+fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript {
+    let mut scope: &ArrayList<Binding> = ArrayList<Binding>.empty();
+
+    // Every def is in scope before any body is checked, so the order of the defs does not
+    // matter. A script param may call a def too.
+    for (let item in script.defs) {
+        addBinding(scope, defBinding(item, errors), item.line, item.column, errors);
+    }
+    for (let item in script.params) {
+        addBinding(scope, paramBinding(item, errors), item.line, item.column, errors);
+    }
+
+    let mut params = ArrayList<CheckedParam>.empty();
+    for (let item in script.params) {
+        let kind = bindingOf(scope, item.name).kind;
+        let value = checkExpression(item.value, scope, Option.Some(kind), errors);
+        checkSame(
+            value.kind,
+            kind,
+            item.line,
+            item.column,
+            "the default of \"" + item.name + "\"",
+            errors
+        );
+        params.add(CheckedParam.new(item.name, kind, value));
+    }
+
+    let mut defs = ArrayList<CheckedDef>.empty();
+    for (let item in script.defs) {
+        defs.add(checkDef(item, scope, errors));
+    }
+
+    let action = checkExpression(script.action, scope, Option<ValueType>.None(), errors);
+    return CheckedScript.new(script.name, script.description, params, defs, action.kind, action);
+}
+
+fn addBinding(
+    scope: &ArrayList<Binding>,
+    binding: Binding,
+    line: Int,
+    column: Int,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    if (hasName(scope, binding.name)) {
+        addError(
+            errors,
+            "\"" + binding.name + "\" is already a name in this script",
+            line,
+            column
+        );
+        return;
+    }
+    scope.add(binding);
+}
+
+fn defBinding(item: DefDecl, errors: &ArrayList<AnalyzeError>): Binding {
+    if (isBuiltinName(item.name)) {
+        addError(
+            errors,
+            "\"" + item.name + "\" is a built-in step, so a def cannot use the name",
+            item.line,
+            item.column
+        );
+    }
+    let mut params = ArrayList<CallParam>.empty();
+    let mut kinds = ArrayList<ValueType>.empty();
+    for (let param in item.params) {
+        let kind = resolveType(param.kind, errors, item.line, item.column);
+        params.add(CallParam.new(param.name, kind, false));
+        kinds.add(kind);
+    }
+    let result = resolveType(item.result, errors, item.line, item.column);
+    return Binding.new(
+        item.name,
+        ValueType.FunctionType(kinds, result),
+        Origin.Def(item.name),
+        params
+    );
+}
+
+fn paramBinding(item: ParamDecl, errors: &ArrayList<AnalyzeError>): Binding {
+    let kind = resolveType(item.kind, errors, item.line, item.column);
+    if (hasVariable(kind)) {
+        addError(
+            errors,
+            "a param needs a full type, so it cannot use a type variable",
+            item.line,
+            item.column
+        );
+    }
+    return Binding.new(item.name, kind, Origin.Param(item.name), emptyCallParams());
+}
+
+fn checkDef(
+    item: DefDecl,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): CheckedDef {
+    let mut inner = innerScope(scope);
+    let mut kinds = ArrayList<ValueType>.empty();
+    for (let param in item.params) {
+        let kind = resolveType(param.kind, errors, item.line, item.column);
+        kinds.add(kind);
+        inner.add(Binding.new(param.name, kind, Origin.Local(param.name), emptyCallParams()));
+    }
+    let result = resolveType(item.result, errors, item.line, item.column);
+    let body = checkExpression(item.body, inner, Option.Some(result), errors);
+    checkSame(
+        body.kind,
+        result,
+        item.line,
+        item.column,
+        "the body of \"" + item.name + "\"",
+        errors
+    );
+    return CheckedDef.new(item.name, ValueType.FunctionType(kinds, result), body);
+}
+
+// ---------------------------------------------------------------------------
+// Types in the source
+// ---------------------------------------------------------------------------
+
+fn resolveType(
+    kind: TypeRef,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType = match (kind) {
+    case TypeRef.NamedType(name) -> namedType(name, errors, line, column);
+    case TypeRef.GenericType(name, args) -> constructorType(name, args, errors, line, column);
+    case TypeRef.RecordType(fields) -> recordTypeOf(fields, errors, line, column);
+    case TypeRef.FunctionType(params, result) ->
+        functionTypeOf(params, result, errors, line, column);
+};
+
+fn namedType(
+    name: String,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType {
+    if (isVariableName(name)) return ValueType.VariableType(name);
+    return match (plainType(name)) {
+        case Option.Some(kind) -> kind;
+        case Option.None() -> unknownType(name, errors, line, column);
+    };
+}
+
+fn unknownType(
+    name: String,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType {
+    addError(errors, "\"" + name + "\" is not a type", line, column);
+    return ValueType.UnitType();
+}
+
+fn constructorType(
+    name: String,
+    args: ArrayList<TypeRef>,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType = match (typeArity(name)) {
+    case Option.Some(count) ->
+        applyConstructor(name, count, resolveTypes(args, errors, line, column), errors, line, column);
+    case Option.None() -> unknownType(name, errors, line, column);
+};
+
+fn resolveTypes(
+    args: ArrayList<TypeRef>,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ArrayList<ValueType> {
+    let mut kinds = ArrayList<ValueType>.empty();
+    for (let item in args) kinds.add(resolveType(item, errors, line, column));
+    return kinds;
+}
+
+fn applyConstructor(
+    name: String,
+    count: Int,
+    kinds: ArrayList<ValueType>,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType {
+    if (kinds.size != count) {
+        addError(
+            errors,
+            "\"" + name + "\" takes " + count.toString() + " type argument(s), not "
+            + kinds.size.toString(),
+            line,
+            column
+        );
+        return ValueType.UnitType();
+    }
+    if (name == "List") return ValueType.ListType(kinds.at(0).getOrElse(ValueType.UnitType()));
+    if (name == "Option") return ValueType.OptionType(kinds.at(0).getOrElse(ValueType.UnitType()));
+    return ValueType.ResultType(
+        kinds.at(0).getOrElse(ValueType.UnitType()),
+        kinds.at(1).getOrElse(ValueType.UnitType())
+    );
+}
+
+fn recordTypeOf(
+    fields: ArrayList<FieldType>,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType {
+    let mut kinds = ArrayList<FieldOf>.empty();
+    for (let field in fields) {
+        kinds.add(FieldOf.new(field.name, resolveType(field.kind, errors, line, column)));
+    }
+    return ValueType.RecordType(kinds);
+}
+
+fn functionTypeOf(
+    params: ArrayList<TypeRef>,
+    result: TypeRef,
+    errors: &ArrayList<AnalyzeError>,
+    line: Int,
+    column: Int
+): ValueType = ValueType.FunctionType(
+    resolveTypes(params, errors, line, column),
+    resolveType(result, errors, line, column)
+);
+
+/// A type that still holds a type variable, such as `List a`.
+fn hasVariable(kind: ValueType): Boolean = match (kind) {
+    case ValueType.VariableType(name) -> true;
+    case ValueType.ListType(item) -> hasVariable(item);
+    case ValueType.OptionType(item) -> hasVariable(item);
+    case ValueType.ResultType(ok, error) -> hasVariable(ok) or hasVariable(error);
+    case ValueType.RecordType(fields) -> fieldsHaveVariable(fields);
+    case ValueType.FunctionType(params, result) ->
+        paramsHaveVariable(params) or hasVariable(result);
+    case _ -> false;
+};
+
+fn fieldsHaveVariable(fields: ArrayList<FieldOf>): Boolean {
+    for (let field in fields) {
+        if (hasVariable(field.kind)) return true;
+    }
+    return false;
+}
+
+fn paramsHaveVariable(params: ArrayList<ValueType>): Boolean {
+    for (let item in params) {
+        if (hasVariable(item)) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Generic type variables
+// ---------------------------------------------------------------------------
+
+fn findTypeBinding(subs: &ArrayList<TypeBinding>, name: String): Option<ValueType> {
+    for (let item in subs) {
+        if (item.name == name) return Option.Some(item.kind);
+    }
+    return Option<ValueType>.None();
+}
+
+fn boundType(subs: &ArrayList<TypeBinding>, name: String): ValueType =
+    match (findTypeBinding(subs, name)) {
+        case Option.Some(kind) -> kind;
+        case Option.None() -> ValueType.VariableType(name);
+    };
+
+/// Replaces every type variable that the call site has filled in.
+fn resolve(kind: ValueType, subs: &ArrayList<TypeBinding>): ValueType = match (kind) {
+    case ValueType.VariableType(name) -> boundType(subs, name);
+    case ValueType.ListType(item) -> ValueType.ListType(resolve(item, subs));
+    case ValueType.OptionType(item) -> ValueType.OptionType(resolve(item, subs));
+    case ValueType.ResultType(ok, error) ->
+        ValueType.ResultType(resolve(ok, subs), resolve(error, subs));
+    case ValueType.RecordType(fields) -> ValueType.RecordType(resolvedFields(fields, subs));
+    case ValueType.FunctionType(params, result) ->
+        ValueType.FunctionType(resolvedParams(params, subs), resolve(result, subs));
+    case _ -> kind;
+};
+
+fn resolvedParams(
+    params: ArrayList<ValueType>,
+    subs: &ArrayList<TypeBinding>
+): ArrayList<ValueType> {
+    let mut kinds = ArrayList<ValueType>.empty();
+    for (let item in params) kinds.add(resolve(item, subs));
+    return kinds;
+}
+
+fn resolvedFields(
+    fields: ArrayList<FieldOf>,
+    subs: &ArrayList<TypeBinding>
+): ArrayList<FieldOf> {
+    let mut kinds = ArrayList<FieldOf>.empty();
+    for (let field in fields) kinds.add(FieldOf.new(field.name, resolve(field.kind, subs)));
+    return kinds;
+}
+
+/// Binds the variables in `shape` to `actual`. Returns false when the two shapes differ.
+fn bind(shape: ValueType, actual: ValueType, subs: &ArrayList<TypeBinding>): Boolean =
+    match (shape) {
+        case ValueType.VariableType(name) -> bindVariable(subs, name, actual);
+        case ValueType.ListType(item) -> bindListItem(item, actual, subs);
+        case ValueType.OptionType(item) -> bindOptionItem(item, actual, subs);
+        case ValueType.ResultType(ok, error) -> bindResult(ok, error, actual, subs);
+        case ValueType.FunctionType(params, result) -> bindFunction(params, result, actual, subs);
+        case _ -> same(shape, actual);
+    };
+
+fn bindVariable(subs: &ArrayList<TypeBinding>, name: String, actual: ValueType): Boolean =
+    match (findTypeBinding(subs, name)) {
+        case Option.Some(kind) -> same(kind, actual);
+        case Option.None() -> bindFresh(subs, name, actual);
+    };
+
+fn bindFresh(subs: &ArrayList<TypeBinding>, name: String, actual: ValueType): Boolean {
+    subs.add(TypeBinding.new(name, actual));
+    return true;
+}
+
+fn bindListItem(item: ValueType, actual: ValueType, subs: &ArrayList<TypeBinding>): Boolean =
+    match (actual) {
+        case ValueType.ListType(other) -> bind(item, other, subs);
+        case _ -> false;
+    };
+
+fn bindOptionItem(item: ValueType, actual: ValueType, subs: &ArrayList<TypeBinding>): Boolean =
+    match (actual) {
+        case ValueType.OptionType(other) -> bind(item, other, subs);
+        case _ -> false;
+    };
+
+fn bindResult(
+    ok: ValueType,
+    error: ValueType,
+    actual: ValueType,
+    subs: &ArrayList<TypeBinding>
+): Boolean = match (actual) {
+    case ValueType.ResultType(otherOk, otherError) ->
+        bind(ok, otherOk, subs) and bind(error, otherError, subs);
+    case _ -> false;
+};
+
+fn bindFunction(
+    params: ArrayList<ValueType>,
+    result: ValueType,
+    actual: ValueType,
+    subs: &ArrayList<TypeBinding>
+): Boolean = match (actual) {
+    case ValueType.FunctionType(otherParams, otherResult) ->
+        bindParams(params, otherParams, subs) and bind(result, otherResult, subs);
+    case _ -> false;
+};
+
+fn bindParams(
+    shape: ArrayList<ValueType>,
+    actual: ArrayList<ValueType>,
+    subs: &ArrayList<TypeBinding>
+): Boolean {
+    if (shape.size != actual.size) return false;
+    let mut index = 0;
+    while (index < shape.size) {
+        let wanted = shape.at(index).getOrElse(ValueType.UnitType());
+        let given = actual.at(index).getOrElse(ValueType.UnitType());
+        if (not bind(wanted, given, subs)) return false;
+        index = index + 1;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+fn checkExpression(
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (node.expr) {
+    case Expr.IntValue(value) -> Checked.new(ValueType.IntType(), CheckedTree.IntLiteral(value));
+    case Expr.FloatValue(value) ->
+        Checked.new(ValueType.FloatType(), CheckedTree.FloatLiteral(value));
+    case Expr.StrValue(value) ->
+        Checked.new(literalKind(expected), CheckedTree.StrLiteral(value));
+    case Expr.BoolValue(value) ->
+        Checked.new(ValueType.BoolType(), CheckedTree.BoolLiteral(value));
+    case Expr.UnitValue() -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+    case Expr.Name(name) -> checkName(name, node, scope, errors);
+    case Expr.Call(callee, args) -> checkCall(callee, args, node, scope, errors);
+    case Expr.FieldRead(target, name) -> checkFieldRead(target, name, node, scope, errors);
+    case Expr.FieldCall(target, name, args) ->
+        checkFieldCall(target, name, args, node, scope, errors);
+    case Expr.Binary(op, left, right) -> checkBinary(op, left, right, node, scope, errors);
+    case Expr.Pipe(left, right) -> checkPipe(left, right, node, scope, errors);
+    case Expr.Negate(operand) -> checkNegate(operand, node, scope, errors);
+    case Expr.Not(operand) -> checkNot(operand, node, scope, errors);
+    case Expr.If(condition, whenTrue, whenFalse) ->
+        checkIf(condition, whenTrue, whenFalse, node, scope, expected, errors);
+    case Expr.Let(name, declared, value, body) ->
+        checkLet(name, declared, value, body, node, scope, expected, errors);
+    case Expr.Lambda(params, body) -> checkLambda(params, body, node, scope, expected, errors);
+    case Expr.ListValue(items) -> checkList(items, node, scope, expected, errors);
+    case Expr.RecordValue(fields) -> checkRecord(fields, node, scope, errors);
+};
+
+fn checkName(
+    name: String,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (lookupBinding(scope, name)) {
+    case Option.Some(binding) -> Checked.new(binding.kind, CheckedTree.Name(binding.origin));
+    case Option.None() -> checkBuiltinName(name, node, errors);
+};
+
+/// A built-in step is a value too, so `map delete` can pass one along.
+fn checkBuiltinName(
+    name: String,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (lookup(name)) {
+    case Option.Some(step) -> Checked.new(stepType(step), CheckedTree.Name(Origin.Builtin(name)));
+    case Option.None() -> unknownName(name, node, errors);
+};
+
+/// A string literal may stand where a Path is needed, so `param dir: Path = "."` works.
+/// Any other Str value may not, so the two types stay apart.
+fn literalKind(expected: Option<ValueType>): ValueType = match (expected) {
+    case Option.Some(kind) -> chosenLiteral(kind);
+    case Option.None() -> ValueType.StrType();
+};
+
+fn chosenLiteral(kind: ValueType): ValueType =
+    if (kind is ValueType.PathType) then ValueType.PathType() else ValueType.StrType();
+
+fn unknownName(name: String, node: Node, errors: &ArrayList<AnalyzeError>): Checked {
+    addError(errors, "\"" + name + "\" is not a name here", node.line, node.column);
+    return Checked.new(ValueType.UnitType(), CheckedTree.Name(Origin.Local(name)));
+}
+
+fn checkFieldRead(
+    target: Node,
+    name: String,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let value = checkExpression(target, scope, Option<ValueType>.None(), errors);
+    let kind = match (fieldType(value.kind, name)) {
+        case Option.Some(field) -> field;
+        case Option.None() -> missingField(name, value.kind, node, errors);
+    };
+    return Checked.new(kind, CheckedTree.FieldRead(value, name));
+}
+
+fn missingField(
+    name: String,
+    owner: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    addError(errors, show(owner) + " has no field \"" + name + "\"", node.line, node.column);
+    return ValueType.UnitType();
+}
+
+fn checkFieldCall(
+    target: Node,
+    name: String,
+    args: ArrayList<Arg>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    addError(
+        errors,
+        "a field is not a step, so \"" + name + "\" cannot be called",
+        node.line,
+        node.column
+    );
+    let value = checkExpression(target, scope, Option<ValueType>.None(), errors);
+    return Checked.new(
+        ValueType.UnitType(),
+        CheckedTree.FieldCall(value, name, ArrayList<CheckedArg>.empty())
+    );
+}
+
+fn checkNegate(
+    operand: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let value = checkExpression(operand, scope, Option<ValueType>.None(), errors);
+    if (isNumber(value.kind)) return Checked.new(value.kind, CheckedTree.Negate(value));
+    addError(errors, "\"-\" needs a number, not " + show(value.kind), node.line, node.column);
+    return Checked.new(ValueType.IntType(), CheckedTree.Negate(value));
+}
+
+fn checkNot(
+    operand: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let value = checkExpression(operand, scope, Option.Some(ValueType.BoolType()), errors);
+    checkSame(value.kind, ValueType.BoolType(), node.line, node.column, "\"not\"", errors);
+    return Checked.new(ValueType.BoolType(), CheckedTree.Not(value));
+}
+
+fn checkIf(
+    condition: Node,
+    whenTrue: Node,
+    whenFalse: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let test = checkExpression(condition, scope, Option.Some(ValueType.BoolType()), errors);
+    checkSame(
+        test.kind,
+        ValueType.BoolType(),
+        node.line,
+        node.column,
+        "the condition of \"if\"",
+        errors
+    );
+    let yes = checkExpression(whenTrue, scope, expected, errors);
+    let no = checkExpression(whenFalse, scope, Option.Some(yes.kind), errors);
+    checkSame(no.kind, yes.kind, node.line, node.column, "the second branch of \"if\"", errors);
+    return Checked.new(yes.kind, CheckedTree.If(test, yes, no));
+}
+
+fn checkLet(
+    name: String,
+    declared: Option<TypeRef>,
+    value: Node,
+    body: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let announced = declaredType(declared, node, errors);
+    let checked = checkExpression(value, scope, announced, errors);
+    let kind = settledKind(announced, checked.kind);
+    if (hasKind(announced)) {
+        checkSame(
+            checked.kind,
+            givenKind(announced),
+            node.line,
+            node.column,
+            "\"" + name + "\"",
+            errors
+        );
+    }
+    let mut inner = innerScope(scope);
+    inner.add(Binding.new(name, kind, Origin.Local(name), emptyCallParams()));
+    let bodyValue = checkExpression(body, inner, expected, errors);
+    return Checked.new(bodyValue.kind, CheckedTree.Let(name, kind, checked, bodyValue));
+}
+
+fn declaredType(
+    declared: Option<TypeRef>,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): Option<ValueType> = match (declared) {
+    case Option.Some(kind) -> Option.Some(resolveType(kind, errors, node.line, node.column));
+    case Option.None() -> Option<ValueType>.None();
+};
+
+fn hasKind(announced: Option<ValueType>): Boolean = match (announced) {
+    case Option.Some(kind) -> true;
+    case Option.None() -> false;
+};
+
+fn givenKind(announced: Option<ValueType>): ValueType = match (announced) {
+    case Option.Some(kind) -> kind;
+    case Option.None() -> ValueType.UnitType();
+};
+
+fn settledKind(announced: Option<ValueType>, deduced: ValueType): ValueType = match (announced) {
+    case Option.Some(kind) -> kind;
+    case Option.None() -> deduced;
+};
+
+fn checkLambda(
+    params: ArrayList<String>,
+    body: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let wanted = expectedParams(expected);
+    if (wanted.size != params.size) {
+        addError(
+            errors,
+            "this function takes " + params.size.toString()
+            + " argument(s), but the place that uses it provides " + wanted.size.toString(),
+            node.line,
+            node.column
+        );
+    }
+    let mut inner = innerScope(scope);
+    let mut locals = ArrayList<CheckedLocal>.empty();
+    let mut kinds = ArrayList<ValueType>.empty();
+    let mut index = 0;
+    while (index < params.size) {
+        let name = params.at(index).getOrElse("");
+        let kind = wantedKind(wanted, index, name, node, errors);
+        locals.add(CheckedLocal.new(name, kind));
+        kinds.add(kind);
+        inner.add(Binding.new(name, kind, Origin.Local(name), emptyCallParams()));
+        index = index + 1;
+    }
+    let bodyValue = checkExpression(body, inner, expectedResult(expected), errors);
+    return Checked.new(
+        ValueType.FunctionType(kinds, bodyValue.kind),
+        CheckedTree.Lambda(locals, bodyValue)
+    );
+}
+
+fn wantedKind(
+    wanted: ArrayList<ValueType>,
+    index: Int,
+    name: String,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    if (index < wanted.size) return wanted.at(index).getOrElse(ValueType.UnitType());
+    addError(
+        errors,
+        "cannot tell the type of \"" + name
+        + "\". Use this function where a function type is known",
+        node.line,
+        node.column
+    );
+    return ValueType.UnitType();
+}
+
+fn expectedParams(expected: Option<ValueType>): ArrayList<ValueType> = match (expected) {
+    case Option.Some(kind) -> functionParams(kind);
+    case Option.None() -> ArrayList<ValueType>.empty();
+};
+
+fn functionParams(kind: ValueType): ArrayList<ValueType> = match (kind) {
+    case ValueType.FunctionType(params, result) -> params;
+    case _ -> ArrayList<ValueType>.empty();
+};
+
+fn expectedResult(expected: Option<ValueType>): Option<ValueType> = match (expected) {
+    case Option.Some(kind) -> functionResult(kind);
+    case Option.None() -> Option<ValueType>.None();
+};
+
+fn functionResult(kind: ValueType): Option<ValueType> = match (kind) {
+    case ValueType.FunctionType(params, result) -> Option.Some(result);
+    case _ -> Option<ValueType>.None();
+};
+
+fn checkList(
+    items: ArrayList<Node>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let mut checked = ArrayList<Checked>.empty();
+    if (items.size == 0) {
+        return Checked.new(emptyListKind(expected, node, errors), CheckedTree.ListValue(checked));
+    }
+    let first = checkExpression(
+        items.at(0).getOrElse(unitNode(node)),
+        scope,
+        expectedItem(expected),
+        errors
+    );
+    let itemKind = first.kind;
+    checked.add(first);
+    let mut index = 1;
+    while (index < items.size) {
+        let item = checkExpression(
+            items.at(index).getOrElse(unitNode(node)),
+            scope,
+            Option.Some(itemKind),
+            errors
+        );
+        checkSame(item.kind, itemKind, node.line, node.column, "every item of a list", errors);
+        checked.add(item);
+        index = index + 1;
+    }
+    return Checked.new(ValueType.ListType(itemKind), CheckedTree.ListValue(checked));
+}
+
+fn emptyListKind(
+    expected: Option<ValueType>,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType = match (expectedItem(expected)) {
+    case Option.Some(item) -> ValueType.ListType(item);
+    case Option.None() -> unknownEmptyList(node, errors);
+};
+
+fn unknownEmptyList(node: Node, errors: &ArrayList<AnalyzeError>): ValueType {
+    addError(
+        errors,
+        "cannot tell what an empty list holds. Give it a type or use it as an argument",
+        node.line,
+        node.column
+    );
+    return ValueType.ListType(ValueType.UnitType());
+}
+
+fn expectedItem(expected: Option<ValueType>): Option<ValueType> = match (expected) {
+    case Option.Some(kind) -> listItem(kind);
+    case Option.None() -> Option<ValueType>.None();
+};
+
+fn listItem(kind: ValueType): Option<ValueType> = match (kind) {
+    case ValueType.ListType(item) -> Option.Some(item);
+    case _ -> Option<ValueType>.None();
+};
+
+fn checkRecord(
+    fields: ArrayList<FieldValue>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let mut checked = ArrayList<CheckedField>.empty();
+    let mut kinds = ArrayList<FieldOf>.empty();
+    for (let field in fields) {
+        let value = checkExpression(field.value, scope, Option<ValueType>.None(), errors);
+        checked.add(CheckedField.new(field.name, value));
+        kinds.add(FieldOf.new(field.name, value.kind));
+    }
+    return Checked.new(ValueType.RecordType(kinds), CheckedTree.RecordValue(checked));
+}
+
+fn unitNode(node: Node): Node = Node.new(Expr.UnitValue(), node.line, node.column);
+
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+
+fn checkBinary(
+    op: BinaryOp,
+    left: Node,
+    right: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let leftValue = checkExpression(left, scope, Option<ValueType>.None(), errors);
+    let rightValue = checkExpression(right, scope, Option<ValueType>.None(), errors);
+    let kind = binaryKind(op, leftValue.kind, rightValue.kind, node, errors);
+    return Checked.new(kind, CheckedTree.Binary(op, leftValue, rightValue));
+}
+
+fn binaryKind(
+    op: BinaryOp,
+    left: ValueType,
+    right: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    if (op is BinaryOp.And or op is BinaryOp.Or) {
+        checkSame(left, ValueType.BoolType(), node.line, node.column, "\"and\"", errors);
+        checkSame(right, ValueType.BoolType(), node.line, node.column, "\"or\"", errors);
+        return ValueType.BoolType();
+    }
+    if (op is BinaryOp.EqualTo
+        or op is BinaryOp.NotEqualTo
+        or op is BinaryOp.Is
+        or op is BinaryOp.IsNot) {
+        checkSame(right, left, node.line, node.column, "the second value of a test", errors);
+        return ValueType.BoolType();
+    }
+    if (op is BinaryOp.LessThan
+        or op is BinaryOp.LessOrEqual
+        or op is BinaryOp.GreaterThan
+        or op is BinaryOp.GreaterOrEqual) {
+        checkSame(right, left, node.line, node.column, "the second value of a test", errors);
+        if (not isOrdered(left)) {
+            addError(
+                errors,
+                "a value of type " + show(left) + " has no order",
+                node.line,
+                node.column
+            );
+        }
+        return ValueType.BoolType();
+    }
+    if (op is BinaryOp.Add) return additiveKind(left, right, node, errors);
+    if (op is BinaryOp.Subtract) return subtractiveKind(left, right, node, errors);
+    if (op is BinaryOp.Multiply or op is BinaryOp.Divide) {
+        checkSame(right, left, node.line, node.column, "an arithmetic step", errors);
+        if (not isNumber(left)) return notANumber(node, errors);
+        return left;
+    }
+    checkSame(right, left, node.line, node.column, "\"%\"", errors);
+    if (left is ValueType.IntType) return ValueType.IntType();
+    return notANumber(node, errors);
+}
+
+fn additiveKind(
+    left: ValueType,
+    right: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    if (same(left, right)
+        and (isNumber(left) or left is ValueType.StrType or left is ValueType.DurationType)) {
+        return left;
+    }
+    if (left is ValueType.TimeType and right is ValueType.DurationType) return ValueType.TimeType();
+    if (left is ValueType.DurationType and right is ValueType.TimeType) return ValueType.TimeType();
+    return noArithmetic("+", left, right, node, errors);
+}
+
+fn subtractiveKind(
+    left: ValueType,
+    right: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    if (same(left, right) and isNumber(left)) return left;
+    if (left is ValueType.TimeType and right is ValueType.TimeType) return ValueType.DurationType();
+    if (left is ValueType.TimeType and right is ValueType.DurationType) return ValueType.TimeType();
+    if (left is ValueType.DurationType and right is ValueType.DurationType) {
+        return ValueType.DurationType();
+    }
+    return noArithmetic("-", left, right, node, errors);
+}
+
+fn noArithmetic(
+    op: String,
+    left: ValueType,
+    right: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): ValueType {
+    addError(
+        errors,
+        "\"" + op + "\" does not work on " + show(left) + " and " + show(right),
+        node.line,
+        node.column
+    );
+    return ValueType.UnitType();
+}
+
+fn notANumber(node: Node, errors: &ArrayList<AnalyzeError>): ValueType {
+    addError(errors, "this step needs a number", node.line, node.column);
+    return ValueType.UnitType();
+}
+
+fn isNumber(kind: ValueType): Boolean =
+    kind is ValueType.IntType or kind is ValueType.FloatType;
+
+fn isOrdered(kind: ValueType): Boolean =
+       isNumber(kind)
+    or kind is ValueType.StrType
+    or kind is ValueType.TimeType
+    or kind is ValueType.DurationType
+    or kind is ValueType.PathType;
+
+// ---------------------------------------------------------------------------
+// Calls and pipes
+// ---------------------------------------------------------------------------
+
+fn checkCall(
+    callee: Node,
+    args: ArrayList<Arg>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (callee.expr) {
+    case Expr.Name(name) ->
+        callStage(Stage.new(name, args), Option<Checked>.None(), node, scope, errors);
+    case _ -> notCallable(node, errors);
+};
+
+fn notCallable(node: Node, errors: &ArrayList<AnalyzeError>): Checked {
+    addError(errors, "only a named step can be called", node.line, node.column);
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+}
+
+/// A pipe hands the value on its left to the stage on its right as the first argument.
+fn checkPipe(
+    left: Node,
+    right: Node,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let piped = checkExpression(left, scope, Option<ValueType>.None(), errors);
+    return match (right.expr) {
+        case Expr.Name(name) ->
+            pipeStage(piped, Stage.new(name, ArrayList<Arg>.empty()), node, scope, errors);
+        case Expr.Call(callee, args) -> pipeCall(piped, callee, args, node, scope, errors);
+        case _ -> notAStage(node, errors);
+    };
+}
+
+fn pipeStage(
+    piped: Checked,
+    stage: Stage,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = callStage(stage, Option.Some(piped), node, scope, errors);
+
+fn pipeCall(
+    piped: Checked,
+    callee: Node,
+    args: ArrayList<Arg>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (callee.expr) {
+    case Expr.Name(name) -> pipeStage(piped, Stage.new(name, args), node, scope, errors);
+    case _ -> notAStage(node, errors);
+};
+
+fn notAStage(node: Node, errors: &ArrayList<AnalyzeError>): Checked {
+    addError(
+        errors,
+        "a pipe stage must be a step, such as \"files\" or \"filter stale\"",
+        node.line,
+        node.column
+    );
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+}
+
+fn callStage(
+    stage: Stage,
+    piped: Option<Checked>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (lookupBinding(scope, stage.name)) {
+    case Option.Some(binding) ->
+        callTarget(targetOf(binding), stage, piped, node, scope, errors);
+    case Option.None() -> callBuiltin(stage, piped, node, scope, errors);
+};
+
+/// A name that is not in scope may still be a built-in step.
+fn callBuiltin(
+    stage: Stage,
+    piped: Option<Checked>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked = match (lookup(stage.name)) {
+    case Option.Some(step) ->
+        callTarget(builtinOf(stage.name, step), stage, piped, node, scope, errors);
+    case Option.None() -> unknownName(stage.name, node, errors);
+};
+
+fn targetOf(binding: Binding): Target =
+    Target.new(binding.name, binding.kind, binding.origin, binding.params);
+
+fn builtinOf(name: String, step: Step): Target =
+    Target.new(name, stepType(step), Origin.Builtin(name), stepParams(step));
+
+fn stepType(step: Step): ValueType {
+    let mut kinds = ArrayList<ValueType>.empty();
+    for (let param in step.params) kinds.add(param.kind);
+    return ValueType.FunctionType(kinds, step.result);
+}
+
+fn stepParams(step: Step): ArrayList<CallParam> {
+    let mut params = ArrayList<CallParam>.empty();
+    for (let param in step.params) {
+        params.add(CallParam.new(param.name, param.kind, param.optional));
+    }
+    return params;
+}
+
+fn callTarget(
+    target: Target,
+    stage: Stage,
+    piped: Option<Checked>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let mut subs: &ArrayList<TypeBinding> = ArrayList<TypeBinding>.empty();
+    let pairs = pairsOf(stage.args);
+    let mut slots: &ArrayList<Slot> = ArrayList<Slot>.empty();
+    placeNamed(target, pairs, hasValue(piped), slots, node, errors);
+    placePositional(target, pairs, hasValue(piped), slots, node, errors);
+
+    let mut args = ArrayList<CheckedArg>.empty();
+    let mut index = 0;
+    while (index < target.params.size) {
+        let param = target.params.at(index).getOrElse(CallParam.new("", ValueType.UnitType(), true));
+        let wanted = resolve(param.kind, subs);
+        if (index == 0 and hasValue(piped)) {
+            let value = valueOf(piped);
+            if (not bind(param.kind, value.kind, subs)) {
+                addError(
+                    errors,
+                    "\"" + target.name + "\" needs " + show(wanted) + " here, but the pipe gives "
+                    + show(value.kind),
+                    node.line,
+                    node.column
+                );
+            }
+            args.add(CheckedArg.CheckedPositional(value));
+        } else if (hasSlot(slots, index)) {
+            let source = slotValue(slots, index);
+            let value = checkExpression(source, scope, Option.Some(wanted), errors);
+            if (not bind(param.kind, value.kind, subs)) {
+                addError(
+                    errors,
+                    "\"" + target.name + "\" needs " + show(wanted) + " for \"" + param.name
+                    + "\", but it receives " + show(value.kind),
+                    node.line,
+                    node.column
+                );
+            }
+            args.add(CheckedArg.CheckedPositional(value));
+        } else if (not param.optional) {
+            addError(
+                errors,
+                "\"" + target.name + "\" needs an argument for \"" + param.name + "\"",
+                node.line,
+                node.column
+            );
+        }
+        index = index + 1;
+    }
+
+    let callee = Checked.new(target.kind, CheckedTree.Name(target.origin));
+    return Checked.new(resolve(targetResult(target.kind), subs), CheckedTree.Call(callee, args));
+}
+
+fn targetResult(kind: ValueType): ValueType = match (kind) {
+    case ValueType.FunctionType(params, result) -> result;
+    case _ -> ValueType.UnitType();
+};
+
+fn pairsOf(args: ArrayList<Arg>): ArrayList<ArgPair> {
+    let mut pairs = ArrayList<ArgPair>.empty();
+    for (let item in args) pairs.add(pairOf(item));
+    return pairs;
+}
+
+fn pairOf(arg: Arg): ArgPair = match (arg) {
+    case Arg.PositionalArg(value) -> ArgPair.new("", value);
+    case Arg.NamedArg(name, value) -> ArgPair.new(name, value);
+};
+
+fn placeNamed(
+    target: Target,
+    pairs: ArrayList<ArgPair>,
+    piped: Boolean,
+    slots: &ArrayList<Slot>,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    for (let pair in pairs) {
+        if (pair.name != "") {
+            let index = positionOf(target.params, pair.name);
+            if (index < 0) {
+                addError(
+                    errors,
+                    "\"" + target.name + "\" has no parameter named \"" + pair.name + "\"",
+                    node.line,
+                    node.column
+                );
+            } else if (hasSlot(slots, index)) {
+                addError(
+                    errors,
+                    "\"" + target.name + "\" receives two values for \"" + pair.name + "\"",
+                    node.line,
+                    node.column
+                );
+            } else if (index == 0 and piped) {
+                addError(
+                    errors,
+                    "the piped value already fills \"" + pair.name + "\"",
+                    node.line,
+                    node.column
+                );
+            } else {
+                slots.add(Slot.new(index, pair.value));
+            }
+        }
+    }
+}
+
+fn placePositional(
+    target: Target,
+    pairs: ArrayList<ArgPair>,
+    piped: Boolean,
+    slots: &ArrayList<Slot>,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    for (let pair in pairs) {
+        if (pair.name == "") {
+            let mut index = 0;
+            let mut free = false;
+            while (index < target.params.size and not free) {
+                if (not hasSlot(slots, index) and not (index == 0 and piped)) free = true;
+                if (not free) index = index + 1;
+            }
+            if (not free) {
+                addError(
+                    errors,
+                    "\"" + target.name + "\" takes " + target.params.size.toString()
+                    + " argument(s)",
+                    node.line,
+                    node.column
+                );
+            } else {
+                slots.add(Slot.new(index, pair.value));
+            }
+        }
+    }
+}
+
+fn positionOf(params: ArrayList<CallParam>, name: String): Int {
+    let mut index = 0;
+    for (let item in params) {
+        if (item.name == name) return index;
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn hasSlot(slots: &ArrayList<Slot>, index: Int): Boolean {
+    for (let item in slots) {
+        if (item.index == index) return true;
+    }
+    return false;
+}
+
+fn slotValue(slots: &ArrayList<Slot>, index: Int): Node {
+    for (let item in slots) {
+        if (item.index == index) return item.value;
+    }
+    return Node.new(Expr.UnitValue(), 1, 1);
+}
+
+fn hasValue(piped: Option<Checked>): Boolean = match (piped) {
+    case Option.Some(value) -> true;
+    case Option.None() -> false;
+};
+
+fn valueOf(piped: Option<Checked>): Checked = match (piped) {
+    case Option.Some(value) -> value;
+    case Option.None() -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+};
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+fn addError(
+    errors: &ArrayList<AnalyzeError>,
+    message: String,
+    line: Int,
+    column: Int
+): Unit {
+    errors.add(AnalyzeError.new(message, line, column));
+}
+
+fn checkSame(
+    actual: ValueType,
+    wanted: ValueType,
+    line: Int,
+    column: Int,
+    label: String,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    if (not same(actual, wanted)) {
+        addError(
+            errors,
+            label + " has type " + show(actual) + ", but " + show(wanted) + " is needed",
+            line,
+            column
+        );
+    }
+}
+
+fn isBuiltinName(name: String): Boolean = match (lookup(name)) {
+    case Option.Some(step) -> true;
+    case Option.None() -> false;
+};

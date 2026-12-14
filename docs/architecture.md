@@ -111,6 +111,28 @@ built-in step. The interpreter reads the checked tree and never looks a name up 
   `map: (List a, a -> b) -> List b`. The analyzer fills in `a` and `b` at each call
   site. This monomorphized form is the starting point.
 - Full Hindley-Milner inference comes later, and only if a real script needs it.
+- A def may state a type variable, as in `keep(xs: List a) -> List a`. The definition
+  quantifies it and each call site fills it in. A script `param` may not use one,
+  because nothing would fill it.
+- A string literal may stand where a `Path` is needed, so `param dir: Path = "."` works.
+  Any other `Str` value may not, so the two types stay apart.
+- The check is bidirectional: a value is checked against the type its place expects. A
+  short function takes the types of its names from the step that receives it, and an
+  empty list takes its item type the same way. A short function with no such place is an
+  error, not a guess.
+
+### What the check settles
+
+- **A pipe becomes a call.** `a |> f b` is a call to `f` with `a` as the first argument,
+  so the interpreter has one shape to run.
+- **Every name points at one declaration.** A name is a param, a def, a local, or a
+  built-in step. A built-in step is also a value, so `map delete` can pass one along.
+- **Arguments sit at their parameter.** The checked call keeps its arguments in parameter
+  order and drops the names, so `files recursive = true` and
+  `files(recursive = true)` give one tree.
+- **A def may not reuse a built-in name.** Two meanings for one name would be a trap.
+- **A call needs a name.** Calling a stored function value waits for a later version.
+  `map`, `filter`, and `fold` receive a function, and nothing calls one directly yet.
 
 ### Effect rules
 
