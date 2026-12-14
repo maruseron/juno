@@ -53,3 +53,52 @@ public type TokenKind =
 /// `_` separators removed, the decoded value for a string, and the symbol itself for a
 /// punctuation token.
 public type Token = (kind: TokenKind, text: String, line: Int, column: Int);
+
+/// A distinct number for each kind, so two kinds can be compared when the expected kind is
+/// held in a variable. `is` needs a case written in the source.
+public fn codeOf(kind: TokenKind): Int = match (kind) {
+    case TokenKind.Identifier() -> 1;
+    case TokenKind.IntLiteral() -> 2;
+    case TokenKind.FloatLiteral() -> 3;
+    case TokenKind.StrLiteral() -> 4;
+    case TokenKind.KwScript() -> 5;
+    case TokenKind.KwParam() -> 6;
+    case TokenKind.KwDef() -> 7;
+    case TokenKind.KwAnd() -> 8;
+    case TokenKind.KwOr() -> 9;
+    case TokenKind.KwNot() -> 10;
+    case TokenKind.KwIs() -> 11;
+    case TokenKind.KwTrue() -> 12;
+    case TokenKind.KwFalse() -> 13;
+    case TokenKind.KwIf() -> 14;
+    case TokenKind.KwThen() -> 15;
+    case TokenKind.KwElse() -> 16;
+    case TokenKind.KwLet() -> 17;
+    case TokenKind.KwIn() -> 18;
+    case TokenKind.LeftParen() -> 19;
+    case TokenKind.RightParen() -> 20;
+    case TokenKind.LeftBracket() -> 21;
+    case TokenKind.RightBracket() -> 22;
+    case TokenKind.LeftBrace() -> 23;
+    case TokenKind.RightBrace() -> 24;
+    case TokenKind.Comma() -> 25;
+    case TokenKind.Colon() -> 26;
+    case TokenKind.Equal() -> 27;
+    case TokenKind.Arrow() -> 28;
+    case TokenKind.Pipe() -> 29;
+    case TokenKind.Dot() -> 30;
+    case TokenKind.Plus() -> 31;
+    case TokenKind.Minus() -> 32;
+    case TokenKind.Star() -> 33;
+    case TokenKind.Slash() -> 34;
+    case TokenKind.Percent() -> 35;
+    case TokenKind.EqualEqual() -> 36;
+    case TokenKind.NotEqual() -> 37;
+    case TokenKind.Less() -> 38;
+    case TokenKind.LessEqual() -> 39;
+    case TokenKind.Greater() -> 40;
+    case TokenKind.GreaterEqual() -> 41;
+    case TokenKind.Backslash() -> 42;
+    case TokenKind.Newline() -> 43;
+    case TokenKind.Eof() -> 44;
+};

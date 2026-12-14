@@ -1,0 +1,810 @@
+package parse;
+
+import zeron.collections.ArrayList;
+import scan.Token;
+import scan.TokenKind;
+import scan.codeOf;
+
+/// Parses a token list into a script.
+///
+/// The token list must come from `scan`, so no line break sits inside an expression. The
+/// parser keeps one position cell and one error list, and it stops adding nodes after the
+/// first problem. `parse` reports that first problem and drops the partial script.
+public fn parse(tokens: ArrayList<Token>): ParseOutcome {
+    let mut errors: &ArrayList<ParseError> = ArrayList<ParseError>.empty();
+    let mut position: &Array<Int> = [0];
+    let script = scriptFile(tokens, position, errors);
+    if (errors.size > 0) {
+        let first = errors.at(0).getOrElse(ParseError.new("parse failed", 1, 1));
+        return ParseOutcome.new(Option<Script>.None(), Option.Some(first));
+    }
+    return ParseOutcome.new(Option.Some(script), Option<ParseError>.None());
+}
+
+// ---------------------------------------------------------------------------
+// The script
+// ---------------------------------------------------------------------------
+
+fn scriptFile(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Script {
+    expect(tokens, position, TokenKind.KwScript(), errors);
+    let nameToken = expectName(tokens, position, errors);
+    let descriptionToken = expect(tokens, position, TokenKind.StrLiteral(), errors);
+    requireNewline(tokens, position, errors);
+
+    let mut params = ArrayList<ParamDecl>.empty();
+    let mut defs = ArrayList<DefDecl>.empty();
+    let mut running = true;
+    while (running and not atEnd(tokens, position)) {
+        let before = position[0];
+        let kind = kindAt(tokens, position);
+        if (kind is TokenKind.KwParam) {
+            params.add(paramDeclaration(tokens, position, errors));
+        } else if (kind is TokenKind.KwDef) {
+            defs.add(defDeclaration(tokens, position, errors));
+        } else {
+            running = false;
+        }
+        if (running) {
+            if (position[0] == before) {
+                let stuck = peek(tokens, position);
+                errors.add(ParseError.new("could not read the declaration", stuck.line, stuck.column));
+                advance(tokens, position);
+            }
+            skipNewlines(tokens, position);
+        }
+    }
+
+    let action = expression(tokens, position, errors);
+    skipNewlines(tokens, position);
+    expect(tokens, position, TokenKind.Eof(), errors);
+    return Script.new(nameToken.text, descriptionToken.text, params, defs, action);
+}
+
+/// `param name: Type = value`
+fn paramDeclaration(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): ParamDecl {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwParam(), errors);
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.Colon(), errors);
+    let kind = typeExpression(tokens, position, errors);
+    expect(tokens, position, TokenKind.Equal(), errors);
+    let value = expression(tokens, position, errors);
+    return ParamDecl.new(nameToken.text, kind, value, start.line, start.column);
+}
+
+/// `def name(params) -> Type = body`
+fn defDeclaration(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): DefDecl {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwDef(), errors);
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.LeftParen(), errors);
+
+    let mut params = ArrayList<Param>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightParen) {
+        params.add(parameter(tokens, position, errors));
+        while (kindAt(tokens, position) is TokenKind.Comma) {
+            advance(tokens, position);
+            params.add(parameter(tokens, position, errors));
+        }
+    }
+    expect(tokens, position, TokenKind.RightParen(), errors);
+    expect(tokens, position, TokenKind.Arrow(), errors);
+
+    let result = typeExpression(tokens, position, errors);
+    expect(tokens, position, TokenKind.Equal(), errors);
+    skipNewlines(tokens, position);
+    let body = expression(tokens, position, errors);
+    return DefDecl.new(nameToken.text, params, result, body, start.line, start.column);
+}
+
+fn parameter(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Param {
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.Colon(), errors);
+    let kind = typeExpression(tokens, position, errors);
+    return Param.new(nameToken.text, kind);
+}
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+fn typeExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TypeRef {
+    let from = atomicType(tokens, position, errors);
+    if (kindAt(tokens, position) is TokenKind.Arrow) {
+        advance(tokens, position);
+        let to = typeExpression(tokens, position, errors);
+        return TypeRef.FunctionType(from, to);
+    }
+    return from;
+}
+
+fn atomicType(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TypeRef {
+    if (kindAt(tokens, position) is TokenKind.LeftBrace) {
+        advance(tokens, position);
+        let mut fields = ArrayList<FieldType>.empty();
+        if (kindAt(tokens, position) is not TokenKind.RightBrace) {
+            fields.add(fieldType(tokens, position, errors));
+            while (kindAt(tokens, position) is TokenKind.Comma) {
+                advance(tokens, position);
+                fields.add(fieldType(tokens, position, errors));
+            }
+        }
+        expect(tokens, position, TokenKind.RightBrace(), errors);
+        return TypeRef.RecordType(fields);
+    }
+
+    let nameToken = expectName(tokens, position, errors);
+    let mut name = nameToken.text;
+    while (kindAt(tokens, position) is TokenKind.Dot) {
+        advance(tokens, position);
+        name = name + "." + expectName(tokens, position, errors).text;
+    }
+
+    if (kindAt(tokens, position) is TokenKind.Less) {
+        advance(tokens, position);
+        let mut args = ArrayList<TypeRef>.empty();
+        args.add(typeExpression(tokens, position, errors));
+        while (kindAt(tokens, position) is TokenKind.Comma) {
+            advance(tokens, position);
+            args.add(typeExpression(tokens, position, errors));
+        }
+        expect(tokens, position, TokenKind.Greater(), errors);
+        return TypeRef.GenericType(name, args);
+    }
+    return TypeRef.NamedType(name);
+}
+
+fn fieldType(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): FieldType {
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.Colon(), errors);
+    let kind = typeExpression(tokens, position, errors);
+    return FieldType.new(nameToken.text, kind);
+}
+
+// ---------------------------------------------------------------------------
+// Expressions, loosest binding first
+// ---------------------------------------------------------------------------
+
+fn expression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node = pipeExpression(tokens, position, errors);
+
+fn pipeExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut left = logicalOr(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        if (kindAt(tokens, position) is TokenKind.Pipe) {
+            advance(tokens, position);
+            let right = application(tokens, position, errors);
+            left = Node.new(Expr.Pipe(left, right), start.line, start.column);
+        } else {
+            running = false;
+        }
+    }
+    return left;
+}
+
+fn logicalOr(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut left = logicalAnd(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        if (kindAt(tokens, position) is TokenKind.KwOr) {
+            advance(tokens, position);
+            let right = logicalAnd(tokens, position, errors);
+            left = binaryNode(BinaryOp.Or(), left, right, start);
+        } else {
+            running = false;
+        }
+    }
+    return left;
+}
+
+fn logicalAnd(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut left = negation(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        if (kindAt(tokens, position) is TokenKind.KwAnd) {
+            advance(tokens, position);
+            let right = negation(tokens, position, errors);
+            left = binaryNode(BinaryOp.And(), left, right, start);
+        } else {
+            running = false;
+        }
+    }
+    return left;
+}
+
+fn negation(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    if (kindAt(tokens, position) is TokenKind.KwNot) {
+        advance(tokens, position);
+        let operand = negation(tokens, position, errors);
+        return Node.new(Expr.Not(operand), start.line, start.column);
+    }
+    return comparison(tokens, position, errors);
+}
+
+/// A comparison takes at most one operator: `a < b < c` is not a Juno expression.
+fn comparison(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let left = additive(tokens, position, errors);
+    let kind = kindAt(tokens, position);
+
+    if (kind is TokenKind.EqualEqual) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.EqualTo(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.NotEqual) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.NotEqualTo(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.Less) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.LessThan(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.LessEqual) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.LessOrEqual(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.Greater) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.GreaterThan(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.GreaterEqual) {
+        advance(tokens, position);
+        return binaryNode(BinaryOp.GreaterOrEqual(), left, additive(tokens, position, errors), start);
+    }
+    if (kind is TokenKind.KwIs) {
+        advance(tokens, position);
+        if (kindAt(tokens, position) is TokenKind.KwNot) {
+            advance(tokens, position);
+            return binaryNode(BinaryOp.IsNot(), left, additive(tokens, position, errors), start);
+        }
+        return binaryNode(BinaryOp.Is(), left, additive(tokens, position, errors), start);
+    }
+    return left;
+}
+
+fn additive(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut left = multiplicative(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        let kind = kindAt(tokens, position);
+        if (kind is TokenKind.Plus) {
+            advance(tokens, position);
+            left = binaryNode(BinaryOp.Add(), left, multiplicative(tokens, position, errors), start);
+        } else if (kind is TokenKind.Minus) {
+            advance(tokens, position);
+            left = binaryNode(BinaryOp.Subtract(), left, multiplicative(tokens, position, errors), start);
+        } else {
+            running = false;
+        }
+    }
+    return left;
+}
+
+fn multiplicative(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut left = unary(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        let kind = kindAt(tokens, position);
+        if (kind is TokenKind.Star) {
+            advance(tokens, position);
+            left = binaryNode(BinaryOp.Multiply(), left, unary(tokens, position, errors), start);
+        } else if (kind is TokenKind.Slash) {
+            advance(tokens, position);
+            left = binaryNode(BinaryOp.Divide(), left, unary(tokens, position, errors), start);
+        } else if (kind is TokenKind.Percent) {
+            advance(tokens, position);
+            left = binaryNode(BinaryOp.Remainder(), left, unary(tokens, position, errors), start);
+        } else {
+            running = false;
+        }
+    }
+    return left;
+}
+
+fn unary(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    if (kindAt(tokens, position) is TokenKind.Minus) {
+        advance(tokens, position);
+        let operand = application(tokens, position, errors);
+        return Node.new(Expr.Negate(operand), start.line, start.column);
+    }
+    return application(tokens, position, errors);
+}
+
+/// A name followed by zero or more arguments. Named arguments are the only place where `=`
+/// appears inside an expression.
+fn application(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let target = postfixExpression(tokens, position, errors);
+    let mut args = ArrayList<Arg>.empty();
+    let mut running = true;
+    while (running) {
+        if (startsArgument(kindAt(tokens, position))) {
+            let before = position[0];
+            args.add(argument(tokens, position, errors));
+            if (position[0] == before) {
+                running = false;
+            }
+        } else {
+            running = false;
+        }
+    }
+    if (args.size > 0) {
+        return Node.new(Expr.Call(target, args), start.line, start.column);
+    }
+    return target;
+}
+
+fn argument(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Arg {
+    if (kindAt(tokens, position) is TokenKind.Identifier
+        and kindAfter(tokens, position) is TokenKind.Equal) {
+        let nameToken = peek(tokens, position);
+        advance(tokens, position);
+        advance(tokens, position);
+        let value = logicalOr(tokens, position, errors);
+        return Arg.NamedArg(nameToken.text, value);
+    }
+    return Arg.PositionalArg(postfixExpression(tokens, position, errors));
+}
+
+/// `.name`, `.name(args)`, and `(args)`.
+fn postfixExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    let mut target = atom(tokens, position, errors);
+    let mut running = true;
+    while (running) {
+        let kind = kindAt(tokens, position);
+        if (kind is TokenKind.Dot) {
+            advance(tokens, position);
+            let nameToken = expectName(tokens, position, errors);
+            if (kindAt(tokens, position) is TokenKind.LeftParen) {
+                advance(tokens, position);
+                let args = argumentList(tokens, position, errors);
+                expect(tokens, position, TokenKind.RightParen(), errors);
+                target = Node.new(Expr.FieldCall(target, nameToken.text, args), start.line, start.column);
+            } else {
+                target = Node.new(Expr.FieldRead(target, nameToken.text), start.line, start.column);
+            }
+        } else if (kind is TokenKind.LeftParen) {
+            advance(tokens, position);
+            let args = argumentList(tokens, position, errors);
+            expect(tokens, position, TokenKind.RightParen(), errors);
+            target = Node.new(Expr.Call(target, args), start.line, start.column);
+        } else {
+            running = false;
+        }
+    }
+    return target;
+}
+
+fn argumentList(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): ArrayList<Arg> {
+    let mut args = ArrayList<Arg>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightParen) {
+        args.add(argument(tokens, position, errors));
+        while (kindAt(tokens, position) is TokenKind.Comma) {
+            advance(tokens, position);
+            args.add(argument(tokens, position, errors));
+        }
+    }
+    return args;
+}
+
+// ---------------------------------------------------------------------------
+// Atoms
+// ---------------------------------------------------------------------------
+
+fn atom(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let token = peek(tokens, position);
+    let kind = token.kind;
+
+    if (kind is TokenKind.IntLiteral) {
+        advance(tokens, position);
+        return Node.new(Expr.IntValue(token.text.toInt().getOrElse(0)), token.line, token.column);
+    }
+    if (kind is TokenKind.FloatLiteral) {
+        advance(tokens, position);
+        return Node.new(Expr.FloatValue(token.text.toFloat().getOrElse(0.0)), token.line, token.column);
+    }
+    if (kind is TokenKind.StrLiteral) {
+        advance(tokens, position);
+        return Node.new(Expr.StrValue(token.text), token.line, token.column);
+    }
+    if (kind is TokenKind.KwTrue) {
+        advance(tokens, position);
+        return Node.new(Expr.BoolValue(true), token.line, token.column);
+    }
+    if (kind is TokenKind.KwFalse) {
+        advance(tokens, position);
+        return Node.new(Expr.BoolValue(false), token.line, token.column);
+    }
+    if (kind is TokenKind.Identifier) {
+        advance(tokens, position);
+        return Node.new(Expr.Name(token.text), token.line, token.column);
+    }
+    if (kind is TokenKind.LeftParen) {
+        if (kindAfter(tokens, position) is TokenKind.RightParen) {
+            advance(tokens, position);
+            advance(tokens, position);
+            return Node.new(Expr.UnitValue(), token.line, token.column);
+        }
+        advance(tokens, position);
+        let inner = expression(tokens, position, errors);
+        expect(tokens, position, TokenKind.RightParen(), errors);
+        return inner;
+    }
+    if (kind is TokenKind.LeftBracket) {
+        return listLiteral(tokens, position, errors);
+    }
+    if (kind is TokenKind.LeftBrace) {
+        return recordLiteral(tokens, position, errors);
+    }
+    if (kind is TokenKind.Backslash) {
+        return lambda(tokens, position, errors);
+    }
+    if (kind is TokenKind.KwIf) {
+        return ifExpression(tokens, position, errors);
+    }
+    if (kind is TokenKind.KwLet) {
+        return letExpression(tokens, position, errors);
+    }
+
+    errors.add(ParseError.new("expected a value, found " + describe(token), token.line, token.column));
+    return Node.new(Expr.UnitValue(), token.line, token.column);
+}
+
+fn listLiteral(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.LeftBracket(), errors);
+    let mut items = ArrayList<Node>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightBracket) {
+        items.add(expression(tokens, position, errors));
+        while (kindAt(tokens, position) is TokenKind.Comma) {
+            advance(tokens, position);
+            items.add(expression(tokens, position, errors));
+        }
+    }
+    expect(tokens, position, TokenKind.RightBracket(), errors);
+    return Node.new(Expr.ListValue(items), start.line, start.column);
+}
+
+fn recordLiteral(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.LeftBrace(), errors);
+    let mut fields = ArrayList<FieldValue>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightBrace) {
+        fields.add(fieldValue(tokens, position, errors));
+        while (kindAt(tokens, position) is TokenKind.Comma) {
+            advance(tokens, position);
+            fields.add(fieldValue(tokens, position, errors));
+        }
+    }
+    expect(tokens, position, TokenKind.RightBrace(), errors);
+    return Node.new(Expr.RecordValue(fields), start.line, start.column);
+}
+
+fn fieldValue(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): FieldValue {
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.Equal(), errors);
+    let value = logicalOr(tokens, position, errors);
+    return FieldValue.new(nameToken.text, value);
+}
+
+fn lambda(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.Backslash(), errors);
+    let mut names = ArrayList<String>.empty();
+    names.add(expectName(tokens, position, errors).text);
+    while (kindAt(tokens, position) is TokenKind.Comma) {
+        advance(tokens, position);
+        names.add(expectName(tokens, position, errors).text);
+    }
+    expect(tokens, position, TokenKind.Arrow(), errors);
+    let body = expression(tokens, position, errors);
+    return Node.new(Expr.Lambda(names, body), start.line, start.column);
+}
+
+fn ifExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwIf(), errors);
+    let condition = expression(tokens, position, errors);
+    expect(tokens, position, TokenKind.KwThen(), errors);
+    let whenTrue = expression(tokens, position, errors);
+    expect(tokens, position, TokenKind.KwElse(), errors);
+    let whenFalse = expression(tokens, position, errors);
+    return Node.new(Expr.If(condition, whenTrue, whenFalse), start.line, start.column);
+}
+
+fn letExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwLet(), errors);
+    let nameToken = expectName(tokens, position, errors);
+    let mut declared: Option<TypeRef> = Option<TypeRef>.None();
+    if (kindAt(tokens, position) is TokenKind.Colon) {
+        advance(tokens, position);
+        declared = Option<TypeRef>.Some(typeExpression(tokens, position, errors));
+    }
+    expect(tokens, position, TokenKind.Equal(), errors);
+    let value = expression(tokens, position, errors);
+    expect(tokens, position, TokenKind.KwIn(), errors);
+    let body = expression(tokens, position, errors);
+    return Node.new(Expr.Let(nameToken.text, declared, value, body), start.line, start.column);
+}
+
+fn binaryNode(op: BinaryOp, left: Node, right: Node, start: Token): Node =
+    Node.new(Expr.Binary(op, left, right), start.line, start.column);
+
+// ---------------------------------------------------------------------------
+// The token stream
+// ---------------------------------------------------------------------------
+
+fn peek(tokens: ArrayList<Token>, position: &Array<Int>): Token {
+    let index = position[0];
+    if (index >= tokens.size) return tail(tokens);
+    return tokens.at(index).getOrElse(tail(tokens));
+}
+
+/// The last token, which `scanAll` always makes the `Eof` token.
+fn tail(tokens: ArrayList<Token>): Token {
+    if (tokens.size == 0) return Token.new(TokenKind.Eof(), "", 1, 1);
+    return tokens.at(tokens.size - 1).getOrElse(Token.new(TokenKind.Eof(), "", 1, 1));
+}
+
+fn kindAt(tokens: ArrayList<Token>, position: &Array<Int>): TokenKind = peek(tokens, position).kind;
+
+fn kindAfter(tokens: ArrayList<Token>, position: &Array<Int>): TokenKind {
+    let next = position[0] + 1;
+    if (next >= tokens.size) return TokenKind.Eof();
+    return tokens.at(next).getOrElse(tail(tokens)).kind;
+}
+
+/// Moves forward, and stops on the `Eof` token.
+fn advance(tokens: ArrayList<Token>, position: &Array<Int>): Unit {
+    if (position[0] < tokens.size - 1) {
+        position[0] = position[0] + 1;
+    }
+}
+
+fn atEnd(tokens: ArrayList<Token>, position: &Array<Int>): Boolean =
+    kindAt(tokens, position) is TokenKind.Eof;
+
+fn skipNewlines(tokens: ArrayList<Token>, position: &Array<Int>): Unit {
+    while (kindAt(tokens, position) is TokenKind.Newline) {
+        advance(tokens, position);
+    }
+}
+
+/// A declaration and the action each start on a new line.
+fn requireNewline(tokens: ArrayList<Token>, position: &Array<Int>, errors: &ArrayList<ParseError>): Unit {
+    if (kindAt(tokens, position) is not TokenKind.Newline and not atEnd(tokens, position)) {
+        let token = peek(tokens, position);
+        errors.add(ParseError.new("expected a line break, found " + describe(token), token.line, token.column));
+    }
+    skipNewlines(tokens, position);
+}
+
+fn expect(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    kind: TokenKind,
+    errors: &ArrayList<ParseError>
+): Token {
+    let token = peek(tokens, position);
+    if (sameKind(token.kind, kind)) {
+        advance(tokens, position);
+        return token;
+    }
+    errors.add(
+        ParseError.new(
+            "expected \"" + spelling(kind) + "\", found " + describe(token),
+            token.line,
+            token.column
+        )
+    );
+    return token;
+}
+
+fn sameKind(left: TokenKind, right: TokenKind): Boolean = codeOf(left) == codeOf(right);
+
+fn expectName(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Token {
+    let token = peek(tokens, position);
+    if (token.kind is TokenKind.Identifier) {
+        advance(tokens, position);
+        return token;
+    }
+    errors.add(
+        ParseError.new("expected a name, found " + describe(token), token.line, token.column)
+    );
+    return token;
+}
+
+fn startsArgument(kind: TokenKind): Boolean =
+       kind is TokenKind.Identifier
+    or kind is TokenKind.IntLiteral
+    or kind is TokenKind.FloatLiteral
+    or kind is TokenKind.StrLiteral
+    or kind is TokenKind.KwTrue
+    or kind is TokenKind.KwFalse
+    or kind is TokenKind.LeftParen
+    or kind is TokenKind.LeftBracket
+    or kind is TokenKind.LeftBrace
+    or kind is TokenKind.Backslash
+    or kind is TokenKind.KwIf
+    or kind is TokenKind.KwLet;
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+fn describe(token: Token): String = match (token.kind) {
+    case TokenKind.Identifier() -> "\"" + token.text + "\"";
+    case TokenKind.IntLiteral() -> "\"" + token.text + "\"";
+    case TokenKind.FloatLiteral() -> "\"" + token.text + "\"";
+    case TokenKind.StrLiteral() -> "a string";
+    case TokenKind.Eof() -> "the end of the file";
+    case _ -> "\"" + spelling(token.kind) + "\"";
+};
+
+fn spelling(kind: TokenKind): String = match (kind) {
+    case TokenKind.Identifier() -> "a name";
+    case TokenKind.IntLiteral() -> "a number";
+    case TokenKind.FloatLiteral() -> "a decimal number";
+    case TokenKind.StrLiteral() -> "a string";
+    case TokenKind.KwScript() -> "script";
+    case TokenKind.KwParam() -> "param";
+    case TokenKind.KwDef() -> "def";
+    case TokenKind.KwAnd() -> "and";
+    case TokenKind.KwOr() -> "or";
+    case TokenKind.KwNot() -> "not";
+    case TokenKind.KwIs() -> "is";
+    case TokenKind.KwTrue() -> "true";
+    case TokenKind.KwFalse() -> "false";
+    case TokenKind.KwIf() -> "if";
+    case TokenKind.KwThen() -> "then";
+    case TokenKind.KwElse() -> "else";
+    case TokenKind.KwLet() -> "let";
+    case TokenKind.KwIn() -> "in";
+    case TokenKind.LeftParen() -> "(";
+    case TokenKind.RightParen() -> ")";
+    case TokenKind.LeftBracket() -> "[";
+    case TokenKind.RightBracket() -> "]";
+    case TokenKind.LeftBrace() -> "{";
+    case TokenKind.RightBrace() -> "}";
+    case TokenKind.Comma() -> ",";
+    case TokenKind.Colon() -> ":";
+    case TokenKind.Equal() -> "=";
+    case TokenKind.Arrow() -> "->";
+    case TokenKind.Pipe() -> "|>";
+    case TokenKind.Dot() -> ".";
+    case TokenKind.Plus() -> "+";
+    case TokenKind.Minus() -> "-";
+    case TokenKind.Star() -> "*";
+    case TokenKind.Slash() -> "/";
+    case TokenKind.Percent() -> "%";
+    case TokenKind.EqualEqual() -> "==";
+    case TokenKind.NotEqual() -> "!=";
+    case TokenKind.Less() -> "<";
+    case TokenKind.LessEqual() -> "<=";
+    case TokenKind.Greater() -> ">";
+    case TokenKind.GreaterEqual() -> ">=";
+    case TokenKind.Backslash() -> "\\";
+    case TokenKind.Newline() -> "a line break";
+    case TokenKind.Eof() -> "the end of the file";
+};

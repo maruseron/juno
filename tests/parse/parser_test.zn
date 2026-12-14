@@ -1,0 +1,283 @@
+package parse;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+import scan.scan;
+
+/// The reference script from docs/language.md.
+let cleanLogs: String =
+    "script clean_logs \"Delete logs older than N days\"\n" +
+    "\n" +
+    "param dir:  Path = \".\"\n" +
+    "param days: Int  = 30\n" +
+    "\n" +
+    "def stale(f: File) -> Bool =\n" +
+    "  f.ext is \"log\" and f.modified < now() - days.days\n" +
+    "\n" +
+    "dir |> files recursive = true |> filter stale |> map delete\n";
+
+@Test
+public fn parsesTheCleanLogsHeader(): Unit performs TestFailure {
+    let outcome = parsed(cleanLogs);
+    assertFalse(hasError(outcome), "the script must parse");
+    let script = scriptOf(outcome);
+    assertEquals("clean_logs", script.name);
+    assertEquals("Delete logs older than N days", script.description);
+    assertEquals("dir: Path = \".\"; days: Int = 30", paramsText(script.params));
+}
+
+@Test
+public fn parsesTheCleanLogsDefinition(): Unit performs TestFailure {
+    let script = scriptOf(parsed(cleanLogs));
+    assertEquals(
+        "stale(f: File) -> Bool = " +
+        "(and (is (field f ext) \"log\") " +
+        "(< (field f modified) (- (call now) (field days days))))",
+        defsText(script.defs)
+    );
+}
+
+@Test
+public fn parsesTheCleanLogsAction(): Unit performs TestFailure {
+    let script = scriptOf(parsed(cleanLogs));
+    assertEquals(
+        "(pipe (pipe (pipe dir (call files recursive=true)) " +
+        "(call filter stale)) (call map delete))",
+        render(script.action)
+    );
+}
+
+@Test
+public fn parsesLetAndIf(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\nlet x = 1 in if x > 0 then x else 0\n"));
+    assertEquals("(let x = 1 in (if (> x 0) x 0))", render(script.action));
+}
+
+@Test
+public fn parsesALambdaWithARecord(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\n[\"a\"] |> map (\\s -> { path = s, size = 1 })\n"));
+    assertEquals("(pipe [\"a\"] (call map (lambda (s) {path=s size=1})))", render(script.action));
+}
+
+@Test
+public fn parsesARecordTypeParam(): Unit performs TestFailure {
+    let script =
+        scriptOf(parsed("script t \"d\"\nparam p: { path: Path, size: Int } = { path = \".\", size = 1 }\n\np\n"));
+    assertEquals("p: {path: Path, size: Int} = {path=\".\" size=1}", paramsText(script.params));
+    assertEquals("p", render(script.action));
+}
+
+@Test
+public fn givesAndHigherBindingThanOr(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\na or b and c\n"));
+    assertEquals("(or a (and b c))", render(script.action));
+}
+
+@Test
+public fn putsNotAroundTheWholeTest(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\nnot a is b\n"));
+    assertEquals("(not (is a b))", render(script.action));
+}
+
+@Test
+public fn negatesAFieldRead(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\n-a.b\n"));
+    assertEquals("(negate (field a b))", render(script.action));
+}
+
+@Test
+public fn readsAGenericType(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\nparam xs: List<Int> = []\n\nxs\n"));
+    assertEquals("xs: List<Int> = []", paramsText(script.params));
+}
+
+@Test
+public fn rejectsAComparisonChain(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\na < b < c\n");
+    assertTrue(hasError(outcome), "a < b < c is not a Juno expression");
+    assertEquals("2:7", errorPlace(outcome));
+}
+
+@Test
+public fn rejectsAMissingAction(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n");
+    assertTrue(hasError(outcome), "a script needs an action");
+    assertEquals("2:1", errorPlace(outcome));
+}
+
+@Test
+public fn rejectsAMissingColon(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\nparam x Int = 1\n");
+    assertTrue(hasError(outcome), "a param needs a type");
+    assertEquals("2:9", errorPlace(outcome));
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn parsed(text: String): ParseOutcome = parse(scan(text).tokens);
+
+fn hasError(outcome: ParseOutcome): Boolean = match (outcome.error) {
+    case Option.Some(problem) -> true;
+    case Option.None() -> false;
+};
+
+fn errorPlace(outcome: ParseOutcome): String = match (outcome.error) {
+    case Option.Some(problem) -> problem.line.toString() + ":" + problem.column.toString();
+    case Option.None() -> "-";
+};
+
+fn scriptOf(outcome: ParseOutcome): Script = match (outcome.script) {
+    case Option.Some(value) -> value;
+    case Option.None() -> Script.new(
+        "",
+        "",
+        ArrayList<ParamDecl>.empty(),
+        ArrayList<DefDecl>.empty(),
+        Node.new(Expr.UnitValue(), 0, 0)
+    );
+};
+
+fn paramsText(params: ArrayList<ParamDecl>): String {
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + "; ";
+        text = text + item.name + ": " + typeText(item.kind) + " = " + render(item.value);
+    }
+    return text;
+}
+
+fn defsText(defs: ArrayList<DefDecl>): String {
+    let mut text = "";
+    for (let item in defs) {
+        if (text.length() > 0) text = text + "; ";
+        text = text + item.name + "(" + paramTypesText(item.params) + ") -> ";
+        text = text + typeText(item.result) + " = " + render(item.body);
+    }
+    return text;
+}
+
+fn paramTypesText(params: ArrayList<Param>): String {
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item.name + ": " + typeText(item.kind);
+    }
+    return text;
+}
+
+fn typeText(kind: TypeRef): String = match (kind) {
+    case TypeRef.NamedType(name) -> name;
+    case TypeRef.GenericType(name, args) -> name + "<" + typeListText(args) + ">";
+    case TypeRef.RecordType(fields) -> "{" + fieldTypesText(fields) + "}";
+    case TypeRef.FunctionType(from, to) -> "(" + typeText(from) + ") -> " + typeText(to);
+};
+
+fn typeListText(types: ArrayList<TypeRef>): String {
+    let mut text = "";
+    for (let item in types) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + typeText(item);
+    }
+    return text;
+}
+
+fn fieldTypesText(fields: ArrayList<FieldType>): String {
+    let mut text = "";
+    for (let item in fields) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item.name + ": " + typeText(item.kind);
+    }
+    return text;
+}
+
+fn render(node: Node): String = match (node.expr) {
+    case Expr.IntValue(value) -> value.toString();
+    case Expr.FloatValue(value) -> value.toString();
+    case Expr.StrValue(value) -> "\"" + value + "\"";
+    case Expr.BoolValue(value) -> if (value) then "true" else "false";
+    case Expr.UnitValue() -> "()";
+    case Expr.Name(name) -> name;
+    case Expr.Call(callee, args) -> "(call " + render(callee) + argumentsText(args) + ")";
+    case Expr.FieldRead(target, name) -> "(field " + render(target) + " " + name + ")";
+    case Expr.FieldCall(target, name, args) ->
+        "(field-call " + render(target) + " " + name + argumentsText(args) + ")";
+    case Expr.Binary(op, left, right) ->
+        "(" + opName(op) + " " + render(left) + " " + render(right) + ")";
+    case Expr.Pipe(left, right) -> "(pipe " + render(left) + " " + render(right) + ")";
+    case Expr.Negate(operand) -> "(negate " + render(operand) + ")";
+    case Expr.Not(operand) -> "(not " + render(operand) + ")";
+    case Expr.If(condition, whenTrue, whenFalse) ->
+        "(if " + render(condition) + " " + render(whenTrue) + " " + render(whenFalse) + ")";
+    case Expr.Let(name, declared, value, body) ->
+        "(let " + name + declaredText(declared) + " = " + render(value) + " in " + render(body) + ")";
+    case Expr.Lambda(params, body) -> "(lambda (" + namesText(params) + ") " + render(body) + ")";
+    case Expr.ListValue(items) -> "[" + nodesText(items) + "]";
+    case Expr.RecordValue(fields) -> "{" + fieldValuesText(fields) + "}";
+};
+
+fn declaredText(declared: Option<TypeRef>): String = match (declared) {
+    case Option.Some(kind) -> ": " + typeText(kind);
+    case Option.None() -> "";
+};
+
+fn argumentsText(args: ArrayList<Arg>): String {
+    let mut text = "";
+    for (let item in args) text = text + " " + argumentText(item);
+    return text;
+}
+
+fn argumentText(arg: Arg): String = match (arg) {
+    case Arg.PositionalArg(value) -> render(value);
+    case Arg.NamedArg(name, value) -> name + "=" + render(value);
+};
+
+fn nodesText(items: ArrayList<Node>): String {
+    let mut text = "";
+    for (let item in items) {
+        if (text.length() > 0) text = text + " ";
+        text = text + render(item);
+    }
+    return text;
+}
+
+fn namesText(names: ArrayList<String>): String {
+    let mut text = "";
+    for (let item in names) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item;
+    }
+    return text;
+}
+
+fn fieldValuesText(fields: ArrayList<FieldValue>): String {
+    let mut text = "";
+    for (let item in fields) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item.name + "=" + render(item.value);
+    }
+    return text;
+}
+
+fn opName(op: BinaryOp): String = match (op) {
+    case BinaryOp.And() -> "and";
+    case BinaryOp.Or() -> "or";
+    case BinaryOp.Add() -> "+";
+    case BinaryOp.Subtract() -> "-";
+    case BinaryOp.Multiply() -> "*";
+    case BinaryOp.Divide() -> "/";
+    case BinaryOp.Remainder() -> "%";
+    case BinaryOp.EqualTo() -> "==";
+    case BinaryOp.NotEqualTo() -> "!=";
+    case BinaryOp.LessThan() -> "<";
+    case BinaryOp.LessOrEqual() -> "<=";
+    case BinaryOp.GreaterThan() -> ">";
+    case BinaryOp.GreaterOrEqual() -> ">=";
+    case BinaryOp.Is() -> "is";
+    case BinaryOp.IsNot() -> "is not";
+};

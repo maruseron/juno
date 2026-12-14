@@ -112,7 +112,8 @@ negation = { "not" }, comparison ;
 comparison = additive, [ comparisonOperator, additive ] ;
 
 (* "is not" must be read as one operator. EBNF alternation is unordered, so the parser
-   must try "is not" before "is". *)
+   must try "is not" before "is". `a is not b` means `not (a is b)`; the two spellings
+   have one meaning. *)
 
 comparisonOperator = "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" | "is", "not" ;
 
@@ -142,6 +143,9 @@ postfix = ".", IDENTIFIER, [ "(", [ argumentList ], ")" ]
 
 argumentList = argument, { ",", argument } ;
 
+(* A name is one IDENTIFIER here. A dot and its field belong to `postfix`, so `f.ext` and
+   `f.ext(x)` are a field read and a call. A dotted name as a type is `qualifiedName`. *)
+
 atom = literal
      | lambda
      | listLiteral
@@ -149,7 +153,9 @@ atom = literal
      | ifExpression
      | letExpression
      | "(" expression ")"
-     | qualifiedName ;
+     | IDENTIFIER ;
+
+(* Used in type position only. *)
 
 qualifiedName = IDENTIFIER, { ".", IDENTIFIER } ;
 
@@ -171,7 +177,10 @@ letExpression = "let", IDENTIFIER, [ ":", type ], "=", expression, "in", express
 
 listLiteral = "[", [ expression, { ",", expression } ], "]" ;
 
-(* A record value. A field value stops before "," and "}", like a named argument. *)
+(* A record value. A field value stops before "," and "}", like a named argument.
+   A dot belongs to a postfix, and a call has an argument list. `f()` is a call with no
+   arguments, and `()` outside a call is the unit value. *)
+
 
 recordLiteral = "{", [ fieldValue, { ",", fieldValue } ], "}" ;
 

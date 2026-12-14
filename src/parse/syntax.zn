@@ -1,0 +1,78 @@
+package parse;
+
+import zeron.collections.ArrayList;
+
+/// A type as written in the source.
+public type TypeRef =
+      NamedType(name: String)
+    | GenericType(name: String, args: ArrayList<TypeRef>)
+    | RecordType(fields: ArrayList<FieldType>)
+    | FunctionType(from: TypeRef, to: TypeRef);
+
+public type FieldType = (name: String, kind: TypeRef);
+
+/// An operator that sits between two values.
+public type BinaryOp =
+      And
+    | Or
+    | Add
+    | Subtract
+    | Multiply
+    | Divide
+    | Remainder
+    | EqualTo
+    | NotEqualTo
+    | LessThan
+    | LessOrEqual
+    | GreaterThan
+    | GreaterOrEqual
+    | Is
+    | IsNot;
+
+/// One argument of a call.
+public type Arg =
+      PositionalArg(value: Node)
+    | NamedArg(name: String, value: Node);
+
+/// An expression and the place where it starts.
+public type Node = (expr: Expr, line: Int, column: Int);
+
+/// The syntax tree of one expression.
+public type Expr =
+      IntValue(value: Int)
+    | FloatValue(value: Float)
+    | StrValue(value: String)
+    | BoolValue(value: Boolean)
+    | UnitValue
+    | Name(name: String)
+    | Call(callee: Node, args: ArrayList<Arg>)
+    | FieldRead(target: Node, name: String)
+    | FieldCall(target: Node, name: String, args: ArrayList<Arg>)
+    | Binary(op: BinaryOp, left: Node, right: Node)
+    | Pipe(left: Node, right: Node)
+    | Negate(operand: Node)
+    | Not(operand: Node)
+    | If(condition: Node, whenTrue: Node, whenFalse: Node)
+    | Let(name: String, declared: Option<TypeRef>, value: Node, body: Node)
+    | Lambda(params: ArrayList<String>, body: Node)
+    | ListValue(items: ArrayList<Node>)
+    | RecordValue(fields: ArrayList<FieldValue>);
+
+public type FieldValue = (name: String, value: Node);
+
+public type Param = (name: String, kind: TypeRef);
+
+public type ParamDecl = (name: String, kind: TypeRef, value: Node, line: Int, column: Int);
+
+public type DefDecl =
+    (name: String, params: ArrayList<Param>, result: TypeRef, body: Node, line: Int, column: Int);
+
+/// One script file: its header, its declarations, and its single action expression.
+public type Script =
+    (name: String, description: String, params: ArrayList<ParamDecl>,
+     defs: ArrayList<DefDecl>, action: Node);
+
+public type ParseError = (message: String, line: Int, column: Int);
+
+/// The script, or the first problem that stopped the parse.
+public type ParseOutcome = (script: Option<Script>, error: Option<ParseError>);
