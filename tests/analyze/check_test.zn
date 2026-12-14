@@ -247,7 +247,7 @@ fn scriptOf(outcome: AnalyzeOutcome): CheckedScript = match (outcome.script) {
         ArrayList<CheckedParam>.empty(),
         ArrayList<CheckedDef>.empty(),
         ValueType.UnitType(),
-        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral()),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0)),
         emptyFootprint()
     );
 };
@@ -270,7 +270,7 @@ fn defBody(script: CheckedScript, name: String): Checked {
     for (let item in script.defs) {
         if (item.name == name) return item.body;
     }
-    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0));
 }
 
 fn paramKind(script: CheckedScript, name: String): ValueType {
@@ -283,7 +283,7 @@ fn paramKind(script: CheckedScript, name: String): ValueType {
 /// The argument a call gives at this position, counting from zero.
 fn argumentAtPosition(node: Checked, index: Int): Checked = match (node.tree) {
     case CheckedTree.Call(callee, args) -> argumentInList(args, index);
-    case _ -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+    case _ -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0));
 };
 
 fn argumentInList(args: ArrayList<CheckedArg>, index: Int): Checked {
@@ -292,7 +292,7 @@ fn argumentInList(args: ArrayList<CheckedArg>, index: Int): Checked {
         if (count == index) return argumentOf(item);
         count = count + 1;
     }
-    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0));
 }
 
 fn argumentOf(arg: CheckedArg): Checked = match (arg) {

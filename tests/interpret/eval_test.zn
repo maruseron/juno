@@ -1,0 +1,212 @@
+package interpret;
+
+import analyze.AnalyzeOutcome;
+import analyze.Checked;
+import analyze.CheckedDef;
+import analyze.CheckedParam;
+import analyze.CheckedScript;
+import analyze.CheckedTree;
+import analyze.Spot;
+import analyze.ValueType;
+import analyze.analyze;
+import analyze.emptyFootprint;
+
+import parse.DefDecl;
+import parse.Expr;
+import parse.Node;
+import parse.ParamDecl;
+import parse.Script;
+import parse.parse;
+
+import scan.scan;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertContains;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertStartsWith;
+import zeron.test.assertTrue;
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+@ Test public fn runsALiteral(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\n42\n");
+    noErrors(outcome);
+    assertEquals("42", show(outcome.value));
+    assertEquals(0, outcome.plan.size);
+}
+
+@ Test public fn runsArithmeticAndPrecedence(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\nparam n: Int = 2\n\nn + 3 * 4\n");
+    noErrors(outcome);
+    assertEquals("14", show(outcome.value));
+}
+
+@ Test public fn runsIfAndLet(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\nlet x = 3 in if x > 2 then x * 10 else 0\n");
+    noErrors(outcome);
+    assertEquals("30", show(outcome.value));
+}
+
+@ Test public fn runsADefAndItsArguments(): Unit performs TestFailure {
+    let outcome =
+        runScript("script t \"d\"\n\ndef add(a: Int, b: Int) -> Int = a + b\n\nadd 1 2\n");
+    noErrors(outcome);
+    assertEquals("3", show(outcome.value));
+}
+
+@ Test public fn appliesLambdasThroughMapFilterAndFold(): Unit performs TestFailure {
+    let outcome =
+        runScript(
+            "script t \"d\"\n\n"
+                + "[1, 2, 3] |> map (\\x -> x * 2) |> filter (\\x -> x > 2) |> fold(0, \\a, b -> a + b)\n"
+        );
+    noErrors(outcome);
+    assertEquals("10", show(outcome.value));
+}
+
+@ Test public fn buildsARecordValue(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\n{ size = 3, name = \"hi\" }\n");
+    noErrors(outcome);
+    assertEquals("{size=3 name=\"hi\"}", show(outcome.value));
+}
+
+@Test
+public fn readsFileFactsThroughTheHostFacade(): Unit performs TestFailure {
+    let outcome = runScript(
+        "script t \"d\"\n\nstat \"./README.md\"\n"
+    );
+    noErrors(outcome);
+    let file = match (outcome.value) {
+        case Value.OkValue(Value.FileValue(found)) -> found;
+        case _ -> FileData.new("", "", "", 0, 0L, "");
+    };
+    assertEquals("README.md", file.name);
+    assertEquals("md", file.ext);
+    assertTrue(file.size > 0, "the README has text");
+    assertTrue(file.modified > 0L, "the README has a modification time");
+    assertEquals("file", file.kind);
+}
+
+// ---------------------------------------------------------------------------
+// Plan
+// ---------------------------------------------------------------------------
+@ Test public fn recordsAWriteWithoutTouchingTheDisk(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\nwrite \"./out.txt\" \"hi\"\n");
+    noErrors(outcome);
+    assertEquals("()", show(outcome.value));
+    assertEquals("write ./out.txt \"hi\"", planText(outcome.plan));
+    let entry =
+        outcome.plan.at(0).getOrElse(PlanEntry.new(Spot.new(0, 0), PlanChange.Delete("")));
+    assertEquals(3, entry.spot.line);
+}
+
+@ Test public fn recordsACopy(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\ncopy \"./a\" \"./b\"\n");
+    noErrors(outcome);
+    assertEquals("copy ./a ./b", planText(outcome.plan));
+}
+
+@ Test public fn recordsAMove(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\nmove \"./a\" \"./b\"\n");
+    noErrors(outcome);
+    assertEquals("move ./a ./b", planText(outcome.plan));
+}
+
+@ Test public fn recordsADeleteFromAFilesList(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\nfiles \".\" |> map delete\n");
+    noErrors(outcome);
+    assertTrue(outcome.plan.size > 0, "the project directory holds files");
+    assertStartsWith(planText(outcome.plan), "delete ");
+    assertTrue(outcome.reads > 0, "listing the directory is a read");
+}
+
+// ---------------------------------------------------------------------------
+// Errors and limits
+// ---------------------------------------------------------------------------
+@ Test public fn reportsDivisionByZero(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\n1 / 0\n");
+    assertTrue(outcome.errors.size > 0, "division by zero is a run error");
+    assertContains(errorText(outcome), "cannot divide by zero");
+}
+
+@ Test public fn stopsRunawayRecursion(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\ndef again(n: Int) -> Int = again n\n\nagain 0\n");
+    assertTrue(outcome.errors.size > 0, "runaway recursion is a run error");
+    assertContains(errorText(outcome), "too many nested calls");
+}
+
+@ Test public fn reportsAMissingFolder(): Unit performs TestFailure {
+    let outcome = runScript("script t \"d\"\n\nfiles \"./no such folder at all\"\n");
+    assertTrue(outcome.errors.size > 0, "a missing folder is a run error");
+    assertContains(errorText(outcome), "no such folder");
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+fn runScript(text: String): RunOutcome performs TestFailure {
+    let outcome = checked(text);
+    assertFalse(failed(outcome), problem(outcome));
+    return execute(scriptOf(outcome));
+}
+
+/// Converts a host effect into an error the test can report, so a broken facade fails a
+/// test instead of escaping through the test runner.
+fn execute(script: CheckedScript): RunOutcome performs TestFailure =
+    handle (run(script)) with {
+        case Effect -> failedRun("the interpreter raised a host effect");
+    };
+
+fn failedRun(message: String): RunOutcome {
+    let mut errors = ArrayList<RunError>.empty();
+    errors.add(RunError.new(message, 0, 0));
+    return RunOutcome.new(Value.UnitValue(), ArrayList<PlanEntry>.empty(), 0, errors);
+}
+
+fn noErrors(outcome: RunOutcome): Unit performs TestFailure {
+    assertEquals(0, outcome.errors.size, errorText(outcome));
+}
+
+fn checked(text: String): AnalyzeOutcome = analyze(parsed(text));
+
+fn parsed(text: String): Script =
+    match (parse(scan(text).tokens).script) {
+        case Option.Some(script) -> script;
+        case Option.None() -> Script.new(
+            "",
+            "",
+            ArrayList<ParamDecl>.empty(),
+            ArrayList<DefDecl>.empty(),
+            Node.new(Expr.UnitValue(), 0, 0)
+        );
+    };
+
+fn failed(outcome: AnalyzeOutcome): Boolean =
+    match (outcome.error) {
+        case Option.Some(problem) -> true;
+        case Option.None() -> false;
+    };
+
+fn problem(outcome: AnalyzeOutcome): String =
+    match (outcome.error) {
+        case Option.Some(item) -> item.message;
+        case Option.None() -> "no problem";
+    };
+
+fn scriptOf(outcome: AnalyzeOutcome): CheckedScript =
+    match (outcome.script) {
+        case Option.Some(value) -> value;
+        case Option.None() -> CheckedScript.new(
+            "",
+            "",
+            ArrayList<CheckedParam>.empty(),
+            ArrayList<CheckedDef>.empty(),
+            ValueType.UnitType(),
+            Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0)),
+            emptyFootprint()
+        );
+    };

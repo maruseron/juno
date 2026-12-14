@@ -1,0 +1,20 @@
+package juno.host;
+
+import zeron.io.IoFailure;
+
+/// The small Java facade that the interpreter trusts for file facts the Zeron standard
+/// library does not expose.
+///
+/// `java/juno/host/HostFiles.java` implements it. Keep this surface tiny: every method
+/// here is a promise that the interpreter depends on, and every promise costs a reason
+/// for the project to leave Zeron.
+public external class HostFiles = "juno.host.HostFiles" {
+    public static name(path: String): String;
+    public static fileExtension(path: String): String
+        throws java.io.IOException -> IoFailure::fromIOException;
+    public static size(path: String): Long
+        throws java.io.IOException -> IoFailure::fromIOException;
+    public static modified(path: String): Long
+        throws java.io.IOException -> IoFailure::fromIOException;
+    public static isDirectory(path: String): Boolean;
+}

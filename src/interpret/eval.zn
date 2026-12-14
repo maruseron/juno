@@ -1,0 +1,1183 @@
+package interpret;
+
+import analyze.Checked;
+import analyze.CheckedArg;
+import analyze.CheckedDef;
+import analyze.CheckedField;
+import analyze.CheckedLocal;
+import analyze.CheckedScript;
+import analyze.CheckedTree;
+import analyze.Origin;
+import analyze.Spot;
+import analyze.ValueType;
+import analyze.emptyFootprint;
+
+import java.lang.System;
+
+import juno.host.HostFiles;
+
+import parse.BinaryOp;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.resource.DisposeFailure;
+
+/// A run stops after this many snapshot reads, so a script cannot walk a huge tree.
+let maxReads: Int = 100000;
+
+/// A run stops after this many nested calls.
+let maxDepth: Int = 128;
+
+public type RunError =(message: String, line: Int, column: Int);
+
+/// The script and the values its params hold.
+///
+/// A def reads its free names here, not in the caller, so a local of a caller never hides
+/// a script param.
+public type Program =(script: CheckedScript, global: ArrayList<NamedValue>);
+
+public type RunOutcome =(
+    value: Value,
+    plan: ArrayList<PlanEntry>,
+    reads: Int,
+    errors: ArrayList<RunError>
+);
+
+public fn errorText(outcome: RunOutcome): String {
+    if (outcome.errors.size == 0) return "";
+    let first = outcome.errors.at(0).getOrElse(RunError.new("", 0, 0));
+    return first.message
+        + " (" + first.line.toString() + ":" + first.column.toString() + ")";
+}
+
+/// Runs a checked script.
+///
+/// The param defaults fill the script scope, then the action runs. A snapshot read happens
+/// at once. A step that changes a file adds one entry to the plan, and nothing on the disk
+/// changes.
+public fn run(script: CheckedScript): RunOutcome performs IoFailure, DisposeFailure {
+    let mut errors: &ArrayList<RunError> = ArrayList<RunError>.empty();
+    let mut counters: &Array<Int> = [0, 0];
+    let mut plan: &ArrayList<PlanEntry> = ArrayList<PlanEntry>.empty();
+    let mut global = ArrayList<NamedValue>.empty();
+    let program = Program.new(script, global);
+    for (let item in script.params) {
+        let value = evaluate(item.value, global, program, counters, plan, errors);
+        global.add(NamedValue.new(item.name, value));
+    }
+    let value = evaluate(script.action, global, program, counters, plan, errors);
+    return RunOutcome.new(value, copyPlan(plan), counters[0], copyErrors(errors));
+}
+
+fn copyPlan(plan: &ArrayList<PlanEntry>): ArrayList<PlanEntry> {
+    let mut entries = ArrayList<PlanEntry>.empty();
+    for (let item in plan) entries.add(item);
+    return entries;
+}
+
+fn copyErrors(errors: &ArrayList<RunError>): ArrayList<RunError> {
+    let mut items = ArrayList<RunError>.empty();
+    for (let item in errors) items.add(item);
+    return items;
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+fn evaluate(
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (node.tree) {
+        case CheckedTree.IntLiteral(number) -> Value.IntValue(number);
+        case CheckedTree.FloatLiteral(number) -> Value.FloatValue(number);
+        case CheckedTree.StrLiteral(text) -> Value.StrValue(text);
+        case CheckedTree.BoolLiteral(flag) -> Value.BoolValue(flag);
+        case CheckedTree.UnitLiteral() -> Value.UnitValue();
+        case CheckedTree.Name(origin) -> loadName(origin, env, node, errors);
+        case CheckedTree.Call(callee, args) -> callName(
+            callee,
+            args,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.FieldRead(target, name) -> readField(
+            target,
+            name,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.FieldCall(target, name, args) -> fail(
+            errors,
+            "a field is not a step",
+            node
+        );
+        case CheckedTree.Binary(op, left, right) -> binary(
+            op,
+            left,
+            right,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.Negate(operand) -> negate(
+            operand,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.Not(operand) -> negateTest(
+            operand,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.If(condition, whenTrue, whenFalse) -> chooseIf(
+            condition,
+            whenTrue,
+            whenFalse,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.Let(name, kind, value, body) -> bindLocal(
+            name,
+            value,
+            body,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.Lambda(params, body) -> shortFunction(params, body, env);
+        case CheckedTree.ListValue(items) -> listLiteral(
+            items,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.RecordValue(fields) -> recordLiteral(
+            fields,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+    };
+
+fn fail(errors: &ArrayList<RunError>, message: String, node: Checked): Value {
+    errors.add(RunError.new(message, node.spot.line, node.spot.column));
+    return Value.UnitValue();
+}
+
+fn loadName(
+    origin: Origin,
+    env: ArrayList<NamedValue>,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value =
+    match (origin) {
+        case Origin.Param(name) -> fromEnv(name, env, node, errors);
+        case Origin.Local(name) -> fromEnv(name, env, node, errors);
+        case Origin.Def(name) -> Value.FunctionValue(Function.Defined(name));
+        case Origin.Builtin(name) -> Value.FunctionValue(Function.Builtin(name));
+    };
+
+fn fromEnv(
+    name: String,
+    env: ArrayList<NamedValue>,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    let mut index = env.size - 1;
+    while (index > -1) {
+        let item = env.at(index).getOrElse(NamedValue.new("", Value.UnitValue()));
+        if (item.name == name) return item.value;
+        index = index - 1;
+    }
+    return fail(errors, "\"" + name + "\" has no value here", node);
+}
+
+fn chooseIf(
+    condition: Checked,
+    whenTrue: Checked,
+    whenFalse: Checked,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let test = evaluate(condition, env, program, counters, plan, errors);
+    if (isBool(test)) {
+        if (boolAt(test)) return evaluate(whenTrue, env, program, counters, plan, errors);
+        return evaluate(whenFalse, env, program, counters, plan, errors);
+    }
+    return fail(errors, "the condition of \"if\" is not a Bool", node);
+}
+
+fn bindLocal(
+    name: String,
+    value: Checked,
+    body: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let result = evaluate(value, env, program, counters, plan, errors);
+    let mut inner: &ArrayList<NamedValue> = copyEnv(env);
+    inner.add(NamedValue.new(name, result));
+    return evaluate(body, inner, program, counters, plan, errors);
+}
+
+fn shortFunction(
+    params: ArrayList<CheckedLocal>,
+    body: Checked,
+    env: ArrayList<NamedValue>
+): Value {
+    let mut names = ArrayList<String>.empty();
+    for (let item in params) names.add(item.name);
+    return Value.FunctionValue(Function.Short(names, body, copyEnv(env)));
+}
+
+fn listLiteral(
+    items: ArrayList<Checked>,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let mut values = ArrayList<Value>.empty();
+    for (let item in items) {
+        values.add(evaluate(item, env, program, counters, plan, errors));
+    }
+    return Value.ListValue(values);
+}
+
+fn recordLiteral(
+    fields: ArrayList<CheckedField>,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let mut values = ArrayList<ValueField>.empty();
+    for (let item in fields) {
+        values.add(
+            ValueField.new(item.name, evaluate(item.value, env, program, counters, plan, errors))
+        );
+    }
+    return Value.RecordValue(values);
+}
+
+fn readField(
+    target: Checked,
+    name: String,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let value = evaluate(target, env, program, counters, plan, errors);
+    return fieldOf(value, name, node, errors);
+}
+
+fn fieldOf(value: Value, name: String, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (value) {
+        case Value.FileValue(file) -> fileField(file, name, node, errors);
+        case Value.RecordValue(fields) -> recordField(fields, name, node, errors);
+        case Value.IntValue(number) -> countField(number, name, node, errors);
+        case Value.DurationValue(seconds) -> spanField(seconds, name, node, errors);
+        case _ -> fail(errors, "this value has no field \"" + name + "\"", node);
+    };
+
+fn recordField(
+    fields: ArrayList<ValueField>,
+    name: String,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    for (let item in fields) {
+        if (item.name == name) return item.value;
+    }
+    return fail(errors, "this record has no field \"" + name + "\"", node);
+}
+
+fn fileField(
+    file: FileData,
+    name: String,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    if (name == "path") return Value.PathValue(file.path);
+    if (name == "name") return Value.StrValue(file.name);
+    if (name == "ext") return Value.StrValue(file.ext);
+    if (name == "size") return Value.IntValue(file.size);
+    if (name == "modified") return Value.TimeValue(file.modified);
+    if (name == "kind") return Value.StrValue(file.kind);
+    return fail(errors, "a file has no field \"" + name + "\"", node);
+}
+
+fn countField(number: Int, name: String, node: Checked, errors: &ArrayList<RunError>): Value {
+    if (name == "days") return Value.DurationValue(number.toLong() * 86400L);
+    if (name == "hours") return Value.DurationValue(number.toLong() * 3600L);
+    if (name == "minutes") return Value.DurationValue(number.toLong() * 60L);
+    if (name == "seconds") return Value.DurationValue(number.toLong());
+    return fail(errors, "a number has no field \"" + name + "\"", node);
+}
+
+fn spanField(seconds: Long, name: String, node: Checked, errors: &ArrayList<RunError>): Value {
+    if (name == "days") return Value.IntValue((seconds / 86400L).toInt().getOrElse(0));
+    if (name == "hours") return Value.IntValue((seconds / 3600L).toInt().getOrElse(0));
+    if (name == "minutes") return Value.IntValue((seconds / 60L).toInt().getOrElse(0));
+    if (name == "seconds") return Value.IntValue(seconds.toInt().getOrElse(0));
+    return fail(errors, "a duration has no field \"" + name + "\"", node);
+}
+
+fn copyEnv(env: ArrayList<NamedValue>): &ArrayList<NamedValue> {
+    let mut inner = ArrayList<NamedValue>.empty();
+    for (let item in env) inner.add(item);
+    return inner;
+}
+
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+fn binary(
+    op: BinaryOp,
+    left: Checked,
+    right: Checked,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let first = evaluate(left, env, program, counters, plan, errors);
+    if (op is BinaryOp.And) {
+        if (isBool(first) and not boolAt(first)) return Value.BoolValue(false);
+        let second = evaluate(right, env, program, counters, plan, errors);
+        if (isBool(first) and isBool(second)) return Value.BoolValue(boolAt(second));
+        return fail(errors, "\"and\" needs two Bool values", node);
+    }
+    if (op is BinaryOp.Or) {
+        if (isBool(first) and boolAt(first)) return Value.BoolValue(true);
+        let second = evaluate(right, env, program, counters, plan, errors);
+        if (isBool(first) and isBool(second)) return Value.BoolValue(boolAt(second));
+        return fail(errors, "\"or\" needs two Bool values", node);
+    }
+    let second = evaluate(right, env, program, counters, plan, errors);
+    if (op is BinaryOp.Add) return addValues(first, second, node, errors);
+    if (op is BinaryOp.Subtract) return subtractValues(first, second, node, errors);
+    if (op is BinaryOp.Multiply) return multiplyValues(first, second, node, errors);
+    if (op is BinaryOp.Divide) return divideValues(first, second, node, errors);
+    if (op is BinaryOp.Remainder) return remainderValues(first, second, node, errors);
+    if (op is BinaryOp.EqualTo) return Value.BoolValue(sameValue(first, second));
+    if (op is BinaryOp.NotEqualTo) return Value.BoolValue(not sameValue(first, second));
+    if (op is BinaryOp.Is) return Value.BoolValue(sameValue(first, second));
+    if (op is BinaryOp.IsNot) return Value.BoolValue(not sameValue(first, second));
+    let order = compareValues(first, second, node, errors);
+    if (op is BinaryOp.LessThan) return Value.BoolValue(order < 0);
+    if (op is BinaryOp.LessOrEqual) return Value.BoolValue(order < 1);
+    if (op is BinaryOp.GreaterThan) return Value.BoolValue(order > 0);
+    return Value.BoolValue(order > -1);
+}
+
+fn negate(
+    operand: Checked,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let value = evaluate(operand, env, program, counters, plan, errors);
+    return match (value) {
+        case Value.IntValue(number) -> Value.IntValue(0 - number);
+        case Value.FloatValue(number) -> Value.FloatValue(0.0 - number);
+        case _ -> fail(errors, "\"-\" needs a number", node);
+    };
+}
+
+fn negateTest(
+    operand: Checked,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let value = evaluate(operand, env, program, counters, plan, errors);
+    if (isBool(value)) return Value.BoolValue(not boolAt(value));
+    return fail(errors, "\"not\" needs a Bool", node);
+}
+
+fn addValues(left: Value, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (left) {
+        case Value.IntValue(a) -> addInt(a, right, node, errors);
+        case Value.FloatValue(a) -> addFloat(a, right, node, errors);
+        case Value.StrValue(a) -> addText(a, right, node, errors);
+        case Value.TimeValue(a) -> addTime(a, right, node, errors);
+        case Value.DurationValue(a) -> addSpan(a, right, node, errors);
+        case _ -> fail(errors, "\"+\" does not work on these values", node);
+    };
+
+fn addInt(a: Int, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.IntValue(b) -> Value.IntValue(a + b);
+        case _ -> fail(errors, "\"+\" needs two numbers of one type", node);
+    };
+
+fn addFloat(a: Float, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.FloatValue(b) -> Value.FloatValue(a + b);
+        case _ -> fail(errors, "\"+\" needs two numbers of one type", node);
+    };
+
+fn addText(a: String, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.StrValue(b) -> Value.StrValue(a + b);
+        case _ -> fail(errors, "\"+\" needs two texts", node);
+    };
+
+fn addTime(a: Long, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.DurationValue(b) -> Value.TimeValue(a + b * 1000L);
+        case _ -> fail(errors, "a time adds a duration", node);
+    };
+
+fn addSpan(a: Long, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.DurationValue(b) -> Value.DurationValue(a + b);
+        case Value.TimeValue(b) -> Value.TimeValue(b + a * 1000L);
+        case _ -> fail(errors, "\"+\" does not work on these values", node);
+    };
+
+fn subtractValues(
+    left: Value,
+    right: Value,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value =
+    match (left) {
+        case Value.IntValue(a) -> subtractInt(a, right, node, errors);
+        case Value.FloatValue(a) -> subtractFloat(a, right, node, errors);
+        case Value.TimeValue(a) -> subtractTime(a, right, node, errors);
+        case Value.DurationValue(a) -> subtractSpan(a, right, node, errors);
+        case _ -> fail(errors, "\"-\" does not work on these values", node);
+    };
+
+fn subtractInt(a: Int, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.IntValue(b) -> Value.IntValue(a - b);
+        case _ -> fail(errors, "\"-\" needs two numbers of one type", node);
+    };
+
+fn subtractFloat(a: Float, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.FloatValue(b) -> Value.FloatValue(a - b);
+        case _ -> fail(errors, "\"-\" needs two numbers of one type", node);
+    };
+
+fn subtractTime(a: Long, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.TimeValue(b) -> Value.DurationValue((a - b) / 1000L);
+        case Value.DurationValue(b) -> Value.TimeValue(a - b * 1000L);
+        case _ -> fail(errors, "\"-\" does not work on these values", node);
+    };
+
+fn subtractSpan(a: Long, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.DurationValue(b) -> Value.DurationValue(a - b);
+        case _ -> fail(errors, "\"-\" needs two durations", node);
+    };
+
+fn multiplyValues(
+    left: Value,
+    right: Value,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value =
+    match (left) {
+        case Value.IntValue(a) -> multiplyInt(a, right, node, errors);
+        case Value.FloatValue(a) -> multiplyFloat(a, right, node, errors);
+        case _ -> fail(errors, "\"*\" does not work on these values", node);
+    };
+
+fn multiplyInt(a: Int, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.IntValue(b) -> Value.IntValue(a * b);
+        case _ -> fail(errors, "\"*\" needs two numbers of one type", node);
+    };
+
+fn multiplyFloat(a: Float, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.FloatValue(b) -> Value.FloatValue(a * b);
+        case _ -> fail(errors, "\"*\" needs two numbers of one type", node);
+    };
+
+fn divideValues(
+    left: Value,
+    right: Value,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value =
+    match (left) {
+        case Value.IntValue(a) -> divideInt(a, right, node, errors);
+        case Value.FloatValue(a) -> divideFloat(a, right, node, errors);
+        case _ -> fail(errors, "\"/\" does not work on these values", node);
+    };
+
+fn divideInt(a: Int, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.IntValue(b) -> if (b == 0) then fail(errors, "cannot divide by zero", node) else Value.IntValue(
+            a / b
+        );
+        case _ -> fail(errors, "\"/\" needs two numbers of one type", node);
+    };
+
+fn divideFloat(a: Float, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.FloatValue(b) -> Value.FloatValue(a / b);
+        case _ -> fail(errors, "\"/\" needs two numbers of one type", node);
+    };
+
+fn remainderValues(
+    left: Value,
+    right: Value,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value =
+    match (left) {
+        case Value.IntValue(a) -> remainderInt(a, right, node, errors);
+        case Value.FloatValue(a) -> remainderFloat(a, right, node, errors);
+        case _ -> fail(errors, "\"%\" does not work on these values", node);
+    };
+
+fn remainderInt(a: Int, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.IntValue(b) -> if (b == 0) then fail(errors, "cannot divide by zero", node) else Value.IntValue(
+            a % b
+        );
+        case _ -> fail(errors, "\"%\" needs two numbers of one type", node);
+    };
+
+fn remainderFloat(a: Float, right: Value, node: Checked, errors: &ArrayList<RunError>): Value =
+    match (right) {
+        case Value.FloatValue(b) -> Value.FloatValue(a % b);
+        case _ -> fail(errors, "\"%\" needs two numbers of one type", node);
+    };
+
+/// -1, 0, or 1. An order is reported for a value that has none.
+fn compareValues(left: Value, right: Value, node: Checked, errors: &ArrayList<RunError>): Int =
+    match (left) {
+        case Value.IntValue(a) -> compareInt(a, right);
+        case Value.FloatValue(a) -> compareFloat(a, right);
+        case Value.StrValue(a) -> compareText(a, right);
+        case Value.TimeValue(a) -> compareTime(a, right);
+        case Value.DurationValue(a) -> compareSpan(a, right);
+        case Value.PathValue(a) -> comparePath(a, right);
+        case _ -> noOrder(node, errors);
+    };
+
+fn noOrder(node: Checked, errors: &ArrayList<RunError>): Int {
+    errors.add(RunError.new("this value has no order", node.spot.line, node.spot.column));
+    return 0;
+}
+
+fn compareInt(a: Int, right: Value): Int =
+    match (right) {
+        case Value.IntValue(b) -> orderOf(a - b);
+        case _ -> 0;
+    };
+
+fn compareFloat(a: Float, right: Value): Int =
+    match (right) {
+        case Value.FloatValue(b) -> if (a < b) then -1 else if (a > b) then 1 else 0;
+        case _ -> 0;
+    };
+
+fn compareText(a: String, right: Value): Int =
+    match (right) {
+        case Value.StrValue(b) -> if (a < b) then -1 else if (a > b) then 1 else 0;
+        case _ -> 0;
+    };
+
+fn compareTime(a: Long, right: Value): Int =
+    match (right) {
+        case Value.TimeValue(b) -> if (a < b) then -1 else if (a > b) then 1 else 0;
+        case _ -> 0;
+    };
+
+fn compareSpan(a: Long, right: Value): Int =
+    match (right) {
+        case Value.DurationValue(b) -> if (a < b) then -1 else if (a > b) then 1 else 0;
+        case _ -> 0;
+    };
+
+fn comparePath(a: String, right: Value): Int =
+    match (right) {
+        case Value.PathValue(b) -> if (a < b) then -1 else if (a > b) then 1 else 0;
+        case _ -> 0;
+    };
+
+fn orderOf(difference: Int): Int {
+    if (difference < 0) return -1;
+    if (difference > 0) return 1;
+    return 0;
+}
+
+fn sameValue(left: Value, right: Value): Boolean = show(left) == show(right);
+
+fn isBool(value: Value): Boolean =
+    match (value) {
+        case Value.BoolValue(flag) -> true;
+        case _ -> false;
+    };
+
+fn boolAt(value: Value): Boolean =
+    match (value) {
+        case Value.BoolValue(flag) -> flag;
+        case _ -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------
+fn callName(
+    callee: Checked,
+    args: ArrayList<CheckedArg>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (callee.tree) {
+        case CheckedTree.Name(origin) -> callOrigin(
+            origin,
+            args,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case _ -> fail(errors, "only a named step can be called", node);
+    };
+
+fn callOrigin(
+    origin: Origin,
+    args: ArrayList<CheckedArg>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (origin) {
+        case Origin.Builtin(name) -> builtinFromArgs(
+            name,
+            args,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case Origin.Def(name) -> defFromArgs(name, args, node, env, program, counters, plan, errors);
+        case _ -> fail(errors, "only a named step can be called", node);
+    };
+
+fn argumentValues(
+    args: ArrayList<CheckedArg>,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): ArrayList<Value> performs IoFailure, DisposeFailure {
+    let mut values = ArrayList<Value>.empty();
+    for (let item in args) {
+        values.add(evaluate(argumentValue(item), env, program, counters, plan, errors));
+    }
+    return values;
+}
+
+fn argumentValue(arg: CheckedArg): Checked =
+    match (arg) {
+        case CheckedArg.CheckedPositional(value) -> value;
+        case CheckedArg.CheckedNamed(name, value) -> value;
+    };
+
+fn builtinFromArgs(
+    name: String,
+    args: ArrayList<CheckedArg>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let values = argumentValues(args, env, program, counters, plan, errors);
+    return builtinValues(name, values, node, program, counters, plan, errors);
+}
+
+fn defFromArgs(
+    name: String,
+    args: ArrayList<CheckedArg>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let values = argumentValues(args, env, program, counters, plan, errors);
+    return defFromValues(name, values, node, program, counters, plan, errors);
+}
+
+fn hasDef(script: CheckedScript, name: String): Boolean {
+    for (let item in script.defs) {
+        if (item.name == name) return true;
+    }
+    return false;
+}
+
+fn findDef(script: CheckedScript, name: String): CheckedDef {
+    for (let item in script.defs) {
+        if (item.name == name) return item;
+    }
+    return CheckedDef.new(
+        "",
+        ValueType.UnitType(),
+        ArrayList<CheckedLocal>.empty(),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0)),
+        emptyFootprint()
+    );
+}
+
+fn defFromValues(
+    name: String,
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    if (not hasDef(program.script, name)) {
+        return fail(errors, "\"" + name + "\" is not a def here", node);
+    }
+    let def = findDef(program.script, name);
+    if (values.size != def.params.size) {
+        errors.add(
+            RunError.new(
+                "\""
+                    + name
+                    + "\" takes "
+                    + def.params.size.toString()
+                    + " argument(s)",
+                node.spot.line,
+                node.spot.column
+            )
+        );
+        return Value.UnitValue();
+    }
+    if (counters[1] >= maxDepth) {
+        return fail(errors, "too many nested calls", node);
+    }
+    let scope = copyEnv(program.global);
+    let mut index = 0;
+    while (index < def.params.size) {
+        let param =
+            def.params.at(index).getOrElse(CheckedLocal.new("", ValueType.UnitType()));
+        scope.add(NamedValue.new(param.name, values.at(index).getOrElse(Value.UnitValue())));
+        index = index + 1;
+    }
+    counters[1] = counters[1] + 1;
+    let result = evaluate(def.body, scope, program, counters, plan, errors);
+    counters[1] = counters[1] - 1;
+    return result;
+}
+
+/// Applies a function value, as `map` does with its function argument.
+fn applyFunction(
+    function: Value,
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (function) {
+        case Value.FunctionValue(member) -> applyMember(
+            member,
+            values,
+            node,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case _ -> fail(errors, "this value is not a function", node);
+    };
+
+fn applyMember(
+    member: Function,
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (member) {
+        case Function.Defined(name) -> defFromValues(
+            name,
+            values,
+            node,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case Function.Builtin(name) -> builtinValues(
+            name,
+            values,
+            node,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case Function.Short(params, body, captured) -> callShort(
+            params,
+            body,
+            captured,
+            values,
+            node,
+            program,
+            counters,
+            plan,
+            errors
+        );
+    };
+
+fn callShort(
+    params: ArrayList<String>,
+    body: Checked,
+    captured: ArrayList<NamedValue>,
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    if (values.size != params.size) {
+        errors.add(
+            RunError.new(
+                "this function takes "
+                    + params.size.toString()
+                    + " argument(s)",
+                node.spot.line,
+                node.spot.column
+            )
+        );
+        return Value.UnitValue();
+    }
+    if (counters[1] >= maxDepth) {
+        return fail(errors, "too many nested calls", node);
+    }
+    let mut scope: &ArrayList<NamedValue> = copyEnv(captured);
+    let mut index = 0;
+    while (index < params.size) {
+        scope.add(
+            NamedValue.new(
+                params.at(index).getOrElse(""),
+                values.at(index).getOrElse(Value.UnitValue())
+            )
+        );
+        index = index + 1;
+    }
+    counters[1] = counters[1] + 1;
+    let result = evaluate(body, scope, program, counters, plan, errors);
+    counters[1] = counters[1] - 1;
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Built-in steps
+// ---------------------------------------------------------------------------
+fn builtinValues(
+    name: String,
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    if (name == "files") return filesStep(values, node, counters, errors);
+    if (name == "stat") return statStep(values, node, counters, errors);
+    if (name == "read") return readStep(values, node, counters, errors);
+    if (name == "write") return writeStep(values, node, plan);
+    if (name == "copy") return copyStep(values, node, plan);
+    if (name == "move") return moveStep(values, node, plan);
+    if (name == "delete") return deleteStep(values, node, plan);
+    if (name == "now") return nowStep(values, node, counters);
+    if (name == "map") return mapStep(values, node, program, counters, plan, errors);
+    if (name == "filter") return filterStep(values, node, program, counters, plan, errors);
+    if (name == "fold") return foldStep(values, node, program, counters, plan, errors);
+    return fail(errors, "\"" + name + "\" is not a step", node);
+}
+
+fn pathAt(values: ArrayList<Value>, index: Int): String {
+    let value = values.at(index).getOrElse(Value.UnitValue());
+    return match (value) {
+        case Value.PathValue(path) -> path;
+        case Value.StrValue(text) -> text;
+        case Value.FileValue(file) -> file.path;
+        case _ -> "";
+    };
+}
+
+fn textAt(values: ArrayList<Value>, index: Int): String {
+    let value = values.at(index).getOrElse(Value.UnitValue());
+    return match (value) {
+        case Value.StrValue(text) -> text;
+        case _ -> "";
+    };
+}
+
+fn boolAt_(values: ArrayList<Value>, index: Int, fallback: Boolean): Boolean {
+    if (index >= values.size) return fallback;
+    return boolAt(values.at(index).getOrElse(Value.UnitValue()));
+}
+
+fn listAt(values: ArrayList<Value>, index: Int): ArrayList<Value> {
+    let value = values.at(index).getOrElse(Value.UnitValue());
+    return match (value) {
+        case Value.ListValue(items) -> items;
+        case _ -> ArrayList<Value>.empty();
+    };
+}
+
+fn fileAt(values: ArrayList<Value>, index: Int): FileData {
+    let value = values.at(index).getOrElse(Value.UnitValue());
+    return match (value) {
+        case Value.FileValue(file) -> file;
+        case _ -> emptyFile();
+    };
+}
+
+fn emptyFile(): FileData = FileData.new("", "", "", 0, 0L, "file");
+
+fn countRead(counters: &Array<Int>, node: Checked, errors: &ArrayList<RunError>): Boolean {
+    if (counters[0] >= maxReads) {
+        fail(errors, "this run read too many files", node);
+        return false;
+    }
+    counters[0] = counters[0] + 1;
+    return true;
+}
+
+fn filesStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    counters: &Array<Int>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure {
+    let folder = DiskPath.from(pathAt(values, 0));
+    let recursive = boolAt_(values, 1, false);
+    if (not folder.exists() or not folder.isDirectory()) {
+        fail(errors, "no such folder: " + folder.toString(), node);
+        return Value.ListValue(ArrayList<Value>.empty());
+    }
+    let entries: Array<DiskPath> = if (recursive) then folder.walk() else folder.list();
+    let mut items = ArrayList<Value>.empty();
+    let mut index = 0;
+    while (index < entries.length) {
+        if (countRead(counters, node, errors)) {
+            items.add(fileOf(entries[index].toString(), node, errors));
+        } else {
+            index = entries.length;
+        }
+        index = index + 1;
+    }
+    return Value.ListValue(items);
+}
+
+fn statStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    counters: &Array<Int>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure {
+    let target = DiskPath.from(pathAt(values, 0));
+    if (not countRead(counters, node, errors)) return Value.UnitValue();
+    if (not target.exists()) {
+        return Value.ErrValue("no such path: " + target.toString());
+    }
+    return Value.OkValue(fileOf(target.toString(), node, errors));
+}
+
+fn readStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    counters: &Array<Int>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let file = fileAt(values, 0);
+    let target = DiskPath.from(file.path);
+    if (not countRead(counters, node, errors)) return Value.UnitValue();
+    if (not target.exists() or not target.isFile()) {
+        return Value.ErrValue("no such file: " + file.path);
+    }
+    return Value.OkValue(Value.StrValue(readText(target)));
+}
+
+fn fileOf(pathText: String, node: Checked, errors: &ArrayList<RunError>): Value performs IoFailure {
+    let name = HostFiles.name(pathText);
+    return Value.FileValue(
+        FileData.new(
+            pathText,
+            name,
+            HostFiles.fileExtension(pathText),
+            HostFiles.size(pathText).toInt().getOrElse(0),
+            HostFiles.modified(pathText),
+            if (HostFiles.isDirectory(pathText)) then "dir" else "file"
+        )
+    );
+}
+
+fn writeStep(values: ArrayList<Value>, node: Checked, plan: &ArrayList<PlanEntry>): Value {
+    plan.add(PlanEntry.new(node.spot, PlanChange.Write(pathAt(values, 0), textAt(values, 1))));
+    return Value.UnitValue();
+}
+
+fn copyStep(values: ArrayList<Value>, node: Checked, plan: &ArrayList<PlanEntry>): Value {
+    plan.add(PlanEntry.new(node.spot, PlanChange.Copy(pathAt(values, 0), pathAt(values, 1))));
+    return Value.UnitValue();
+}
+
+fn moveStep(values: ArrayList<Value>, node: Checked, plan: &ArrayList<PlanEntry>): Value {
+    plan.add(PlanEntry.new(node.spot, PlanChange.Move(pathAt(values, 0), pathAt(values, 1))));
+    return Value.UnitValue();
+}
+
+fn deleteStep(values: ArrayList<Value>, node: Checked, plan: &ArrayList<PlanEntry>): Value {
+    plan.add(PlanEntry.new(node.spot, PlanChange.Delete(fileAt(values, 0).path)));
+    return Value.UnitValue();
+}
+
+fn nowStep(values: ArrayList<Value>, node: Checked, counters: &Array<Int>): Value {
+    counters[0] = counters[0] + 1;
+    return Value.TimeValue(System.currentTimeMillis());
+}
+
+fn mapStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let items = listAt(values, 0);
+    let function = values.at(1).getOrElse(Value.UnitValue());
+    let mut results = ArrayList<Value>.empty();
+    for (let item in items) {
+        let mut single = ArrayList<Value>.empty();
+        single.add(item);
+        results.add(applyFunction(function, single, node, program, counters, plan, errors));
+    }
+    return Value.ListValue(results);
+}
+
+fn filterStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let items = listAt(values, 0);
+    let function = values.at(1).getOrElse(Value.UnitValue());
+    let mut results = ArrayList<Value>.empty();
+    for (let item in items) {
+        let mut single = ArrayList<Value>.empty();
+        single.add(item);
+        let test = applyFunction(function, single, node, program, counters, plan, errors);
+        if (isBool(test) and boolAt(test)) results.add(item);
+    }
+    return Value.ListValue(results);
+}
+
+fn foldStep(
+    values: ArrayList<Value>,
+    node: Checked,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let items = listAt(values, 0);
+    let mut total = values.at(1).getOrElse(Value.UnitValue());
+    let function = values.at(2).getOrElse(Value.UnitValue());
+    for (let item in items) {
+        let mut pair = ArrayList<Value>.empty();
+        pair.add(total);
+        pair.add(item);
+        total = applyFunction(function, pair, node, program, counters, plan, errors);
+    }
+    return total;
+}

@@ -5,3 +5,7 @@ output = "dist"
 
 [platform]
 stdlib = "compiled"
+
+[dependencies]
+java-classpath = ["java/classes"]
+java-sources = ["java"]

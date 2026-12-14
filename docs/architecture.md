@@ -66,6 +66,24 @@ involved. `now()` reads the clock in the same way.
   reads, and the error names the step that hit the limit. The limit stops a script that
   walks a large tree.
 
+## Host boundary
+
+The Zeron standard library reports whether a path exists and whether it is a directory, but
+it does not report a file's name, extension, size, or modification time. The interpreter
+needs all four for a `File` value. It gets them through one facade,
+`juno.host.HostFiles`, declared in `src/juno/host/host_files.zn` and implemented by the tiny
+Java class `java/juno/host/HostFiles.java`.
+
+The facade is the only Java surface the interpreter trusts. It has five static methods, maps
+`IOException` to `IoFailure`, and is called without `unsafe`. The alternative, a direct
+`unsafe` Java call, would hide the host boundary and make every file read an unchecked
+exception. The facade keeps that boundary named, typed, and small.
+
+Zeron does not compile Java sources. `[dependencies].java-sources` only tells the language
+server where to navigate, so the facade class must be compiled to `java/classes` before
+`zeron build` or `zeron test`. That separate `javac` step is the one weak part of Zeron's
+build process for this project; the README gives the command.
+
 ## Order and conflicts
 
 - Plan entries keep evaluation order.

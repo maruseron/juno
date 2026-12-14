@@ -1,0 +1,120 @@
+package interpret;
+
+import analyze.Checked;
+import analyze.Spot;
+
+import zeron.collections.ArrayList;
+
+/// A value a script works with while it runs.
+public type Value =
+      IntValue(number: Int)
+    | FloatValue(number: Float)
+    | StrValue(text: String)
+    | BoolValue(flag: Boolean)
+    | UnitValue
+    | PathValue(path: String)
+    | TimeValue(millis: Long)
+    | DurationValue(seconds: Long)
+    | FileValue(file: FileData)
+    | ListValue(items: ArrayList<Value>)
+    | RecordValue(fields: ArrayList<ValueField>)
+    | FunctionValue(function: Function)
+    | OkValue(value: Value)
+    | ErrValue(message: String);
+
+/// The fields a `File` value carries.
+public type FileData =(
+    path: String,
+    name: String,
+    ext: String,
+    size: Int,
+    modified: Long,
+    kind: String
+);
+
+public type ValueField =(name: String, value: Value);
+
+/// A name and its value, as one scope holds it.
+public type NamedValue =(name: String, value: Value);
+
+/// A function a script carries.
+///
+/// A def runs in the script scope. A short function runs where it was written, so it
+/// keeps its environment. A built-in step is a value too, as `delete` is in `map delete`.
+public type Function =
+      Defined(name: String)
+    | Short(params: ArrayList<String>, body: Checked, env: ArrayList<NamedValue>)
+    | Builtin(name: String);
+
+/// One change a step asks for. A step never touches the disk; it adds a change to the
+/// plan, and the executor runs the plan in order.
+public type PlanChange =
+      Write(path: String, text: String)
+    | Move(from: String, to: String)
+    | Delete(path: String)
+    | Copy(from: String, to: String);
+
+/// One entry of the plan: a change and the place in the source that asked for it.
+public type PlanEntry =(spot: Spot, change: PlanChange);
+
+/// The value as a reader of the tests sees it.
+public fn show(value: Value): String =
+    match (value) {
+        case Value.IntValue(number) -> number.toString();
+        case Value.FloatValue(number) -> number.toString();
+        case Value.StrValue(text) -> "\"" + text + "\"";
+        case Value.BoolValue(flag) -> if (flag) then "true" else "false";
+        case Value.UnitValue() -> "()";
+        case Value.PathValue(path) -> "path(" + path + ")";
+        case Value.TimeValue(millis) -> "time(" + millis.toString() + ")";
+        case Value.DurationValue(seconds) -> "duration(" + seconds.toString() + ")";
+        case Value.FileValue(file) -> "file(" + file.path + ")";
+        case Value.ListValue(items) -> "[" + itemText(items) + "]";
+        case Value.RecordValue(fields) -> "{" + fieldText(fields) + "}";
+        case Value.FunctionValue(function) -> functionText(function);
+        case Value.OkValue(item) -> "ok(" + show(item) + ")";
+        case Value.ErrValue(message) -> "err(" + message + ")";
+    };
+
+fn itemText(items: ArrayList<Value>): String {
+    let mut text = "";
+    for (let item in items) {
+        if (text.length() > 0) text = text + " ";
+        text = text + show(item);
+    }
+    return text;
+}
+
+fn fieldText(fields: ArrayList<ValueField>): String {
+    let mut text = "";
+    for (let item in fields) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item.name + "=" + show(item.value);
+    }
+    return text;
+}
+
+fn functionText(function: Function): String =
+    match (function) {
+        case Function.Defined(name) -> "<def " + name + ">";
+        case Function.Short(params, body, env) -> "<function " + params.size.toString() + ">";
+        case Function.Builtin(name) -> "<step " + name + ">";
+    };
+
+/// One plan entry as one line, without the source position.
+public fn entryText(entry: PlanEntry): String =
+    match (entry.change) {
+        case PlanChange.Write(path, text) -> "write " + path + " \"" + text + "\"";
+        case PlanChange.Move(from, to) -> "move " + from + " " + to;
+        case PlanChange.Delete(path) -> "delete " + path;
+        case PlanChange.Copy(from, to) -> "copy " + from + " " + to;
+    };
+
+public fn planText(plan: ArrayList<PlanEntry>): String {
+    let mut text = "";
+    for (let item in plan) {
+        if (text.length() > 0) text = text + "; ";
+        text = text + entryText(item);
+    }
+    return text;
+}

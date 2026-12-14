@@ -53,9 +53,22 @@ but not written. The syntax is settled for that version and can still change. Se
 
 The project uses Zeron 0.11.0 and needs JDK 25 or later.
 
+The interpreter needs four file facts that the Zeron standard library does not expose:
+name, extension, size, and modification time. It gets them through one small Java facade,
+`java/juno/host/HostFiles.java`, declared to Zeron in
+`src/juno/host/host_files.zn`. Zeron does not compile Java sources: `java-sources` only
+attaches them for editor navigation, so compile the facade before building the project.
+
 ```sh
+javac -d java/classes java/juno/host/HostFiles.java
 zeron build   # compile to dist/
 zeron run     # compile and launch
+zeron test    # compile and run the tests
 ```
+
+This extra step is the known weak spot in Zeron's build process. The Java surface stays
+deliberately tiny so the step stays small, and the interpreter otherwise uses only Zeron
+and the standard library. The facade is called without `unsafe`; the interpreter never
+reaches a general Java API.
 
 The manifest is `zeron.toml`. The entry file is `src/juno.zn`.

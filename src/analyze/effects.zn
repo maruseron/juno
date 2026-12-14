@@ -268,7 +268,7 @@ fn argumentAt(args: ArrayList<CheckedArg>, index: Int): Checked {
         if (count == index) return argumentValue(item);
         count = count + 1;
     }
-    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0));
 }
 
 fn argumentValue(arg: CheckedArg): Checked = match (arg) {

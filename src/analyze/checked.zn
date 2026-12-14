@@ -22,8 +22,12 @@ public type CheckedField = (name: String, value: Checked);
 /// One parameter of a short function.
 public type CheckedLocal = (name: String, kind: ValueType);
 
-/// One node of the checked tree, with the type the analyzer gave it.
-public type Checked = (kind: ValueType, tree: CheckedTree);
+/// Where a node starts in the source text.
+public type Spot = (line: Int, column: Int);
+
+/// One node of the checked tree, with the type the analyzer gave it and the place it
+/// starts. The interpreter reports a run error and a plan entry at that place.
+public type Checked = (kind: ValueType, tree: CheckedTree, spot: Spot);
 
 /// The checked tree. It has the shape of the syntax tree, but every name is resolved and
 /// every node holds a value of `kind`.
@@ -52,10 +56,15 @@ public type CheckedTree =
 /// One param of the script, with its checked default value.
 public type CheckedParam = (name: String, kind: ValueType, value: Checked);
 
-/// One def. `kind` is the function type of the def, and `footprint` is what its body can
-/// do when it runs.
-public type CheckedDef =
-    (name: String, kind: ValueType, body: Checked, footprint: Footprint);
+/// One def. `kind` is the function type of the def, `params` names its arguments in order
+/// for the interpreter, and `footprint` is what its body can do when it runs.
+public type CheckedDef = (
+    name: String,
+    kind: ValueType,
+    params: ArrayList<CheckedLocal>,
+    body: Checked,
+    footprint: Footprint
+);
 
 /// One script: its header, its params, its defs, its checked action, and its footprint.
 ///
