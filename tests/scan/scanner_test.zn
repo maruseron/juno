@@ -1,0 +1,251 @@
+package scan;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+/// The reference script from docs/language.md. The scanner must accept it whole.
+let cleanLogs: String =
+    "script clean_logs \"Delete logs older than N days\"\n" +
+    "\n" +
+    "param dir:  Path = \".\"\n" +
+    "param days: Int  = 30\n" +
+    "\n" +
+    "def stale(f: File) -> Bool =\n" +
+    "  f.ext is \"log\" and f.modified < now() - days.days\n" +
+    "\n" +
+    "dir |> files recursive = true |> filter stale |> map delete\n";
+
+@Test
+public fn scansTheCleanLogsScript(): Unit performs TestFailure {
+    let outcome = scan(cleanLogs);
+    assertFalse(hasProblem(outcome), "the script must scan");
+    assertEquals(63, tokenCount(outcome.tokens));
+    assertEquals(8, newlineCount(outcome.tokens));
+    assertEquals("Delete logs older than N days|.|log", joinedText(outcome.tokens, true));
+    assertEquals(
+        "clean_logs|dir|Path|days|Int|stale|f|File|Bool|f|ext|f|modified|now|days|days|" +
+        "dir|files|recursive|filter|stale|map|delete",
+        joinedText(outcome.tokens, false)
+    );
+    assertEquals(
+        "KwScript Identifier StrLiteral Newline Newline " +
+        "KwParam Identifier Colon Identifier Equal StrLiteral Newline " +
+        "KwParam Identifier Colon Identifier Equal IntLiteral Newline Newline " +
+        "KwDef Identifier LeftParen Identifier Colon Identifier RightParen Arrow " +
+        "Identifier Equal " +
+        "Identifier Dot Identifier KwIs StrLiteral KwAnd Identifier Dot Identifier " +
+        "Less Identifier LeftParen RightParen Minus Identifier Dot Identifier " +
+        "Newline Newline " +
+        "Identifier Pipe Identifier Identifier Equal KwTrue Pipe Identifier " +
+        "Identifier Pipe Identifier Identifier Newline Eof",
+        kindNames(outcome.tokens)
+    );
+}
+
+@Test
+public fn keepsTheLineBreakAfterAValue(): Unit performs TestFailure {
+    let outcome = scan("a\nb\n");
+    assertEquals("Identifier Newline Identifier Newline Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn dropsTheLineBreakAfterAnOperator(): Unit performs TestFailure {
+    let outcome = scan("a =\n  b\n");
+    assertEquals("Identifier Equal Identifier Newline Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn dropsOnlyTheFirstBreakBeforeABlankLine(): Unit performs TestFailure {
+    let outcome = scan("a =\n\nb\n");
+    assertEquals("Identifier Equal Newline Identifier Newline Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn dropsTheLineBreakBeforeThenAndElse(): Unit performs TestFailure {
+    let outcome = scan("if c\nthen 1\nelse 2\n");
+    assertEquals(
+        "KwIf Identifier KwThen IntLiteral KwElse IntLiteral Newline Eof",
+        kindNames(outcome.tokens)
+    );
+}
+
+@Test
+public fn dropsTheLineBreakBeforeIn(): Unit performs TestFailure {
+    let outcome = scan("let x = 1\nin x");
+    assertEquals("KwLet Identifier Equal IntLiteral KwIn Identifier Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn readsAFloatButNotAField(): Unit performs TestFailure {
+    let outcome = scan("1.5 f.ext");
+    assertEquals("FloatLiteral Identifier Dot Identifier Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn skipsAComment(): Unit performs TestFailure {
+    let outcome = scan("a -- a note\nb");
+    assertEquals("Identifier Newline Identifier Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn decodesEscapes(): Unit performs TestFailure {
+    let outcome = scan("\"a\\tb\\u{41}\\n\"");
+    assertFalse(hasProblem(outcome), "the string must close");
+    assertEquals("StrLiteral Eof", kindNames(outcome.tokens));
+    assertEquals("a\tbA\n", joinedText(outcome.tokens, true));
+}
+
+@Test
+public fn readsEveryKeyword(): Unit performs TestFailure {
+    let outcome = scan("script param def and or not is true false if then else let in");
+    assertEquals(
+        "KwScript KwParam KwDef KwAnd KwOr KwNot KwIs KwTrue KwFalse " +
+        "KwIf KwThen KwElse KwLet KwIn Eof",
+        kindNames(outcome.tokens)
+    );
+}
+
+@Test
+public fn readsAKeywordOnlyAsAWholeWord(): Unit performs TestFailure {
+    let outcome = scan("isler then2");
+    assertEquals("Identifier Identifier Eof", kindNames(outcome.tokens));
+}
+
+@Test
+public fn readsEverySymbol(): Unit performs TestFailure {
+    let outcome = scan("( ) [ ] { } , : = -> |> . + - * / % == != < <= > >= \\");
+    assertEquals(
+        "LeftParen RightParen LeftBracket RightBracket LeftBrace RightBrace " +
+        "Comma Colon Equal Arrow Pipe Dot Plus Minus Star Slash Percent " +
+        "EqualEqual NotEqual Less LessEqual Greater GreaterEqual Backslash Eof",
+        kindNames(outcome.tokens)
+    );
+}
+
+@Test
+public fn rejectsAnOpenString(): Unit performs TestFailure {
+    let outcome = scan("\"abc\n");
+    assertTrue(hasProblem(outcome), "an open string must fail");
+    assertEquals("1:1", errorPlace(outcome));
+}
+
+@Test
+public fn rejectsAStrayPipe(): Unit performs TestFailure {
+    assertTrue(hasProblem(scan("a | b\n")), "a lone pipe must fail");
+}
+
+@Test
+public fn rejectsAnUnknownCharacter(): Unit performs TestFailure {
+    let outcome = scan("a @ b");
+    assertTrue(hasProblem(outcome), "a stray character must fail");
+    assertEquals("1:3", errorPlace(outcome));
+}
+
+@Test
+public fn countsLinesAndColumns(): Unit performs TestFailure {
+    let outcome = scan("a\n@\n");
+    assertTrue(hasProblem(outcome), "the second line holds the problem");
+    assertEquals("2:1", errorPlace(outcome));
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn hasProblem(outcome: ScanOutcome): Boolean = match (outcome.error) {
+    case Option.Some(problem) -> true;
+    case Option.None() -> false;
+};
+
+fn errorPlace(outcome: ScanOutcome): String = match (outcome.error) {
+    case Option.Some(problem) -> problem.line.toString() + ":" + problem.column.toString();
+    case Option.None() -> "-";
+};
+
+fn tokenCount(tokens: ArrayList<Token>): Int {
+    let mut count = 0;
+    for (let token in tokens) count += 1;
+    return count;
+}
+
+fn newlineCount(tokens: ArrayList<Token>): Int {
+    let mut count = 0;
+    for (let token in tokens) {
+        if (token.kind is TokenKind.Newline) count += 1;
+    }
+    return count;
+}
+
+/// The identifier names, or the string values, joined by a vertical bar.
+fn joinedText(tokens: ArrayList<Token>, takeStrings: Boolean): String {
+    let mut text = "";
+    for (let token in tokens) {
+        let wanted = if (takeStrings) then token.kind is TokenKind.StrLiteral
+                     else token.kind is TokenKind.Identifier;
+        if (wanted) {
+            if (text.length() > 0) text = text + "|";
+            text = text + token.text;
+        }
+    }
+    return text;
+}
+
+fn kindNames(tokens: ArrayList<Token>): String {
+    let mut text = "";
+    for (let token in tokens) {
+        if (text.length() > 0) text = text + " ";
+        text = text + kindName(token.kind);
+    }
+    return text;
+}
+
+fn kindName(kind: TokenKind): String = match (kind) {
+    case TokenKind.Identifier() -> "Identifier";
+    case TokenKind.IntLiteral() -> "IntLiteral";
+    case TokenKind.FloatLiteral() -> "FloatLiteral";
+    case TokenKind.StrLiteral() -> "StrLiteral";
+    case TokenKind.KwScript() -> "KwScript";
+    case TokenKind.KwParam() -> "KwParam";
+    case TokenKind.KwDef() -> "KwDef";
+    case TokenKind.KwAnd() -> "KwAnd";
+    case TokenKind.KwOr() -> "KwOr";
+    case TokenKind.KwNot() -> "KwNot";
+    case TokenKind.KwIs() -> "KwIs";
+    case TokenKind.KwTrue() -> "KwTrue";
+    case TokenKind.KwFalse() -> "KwFalse";
+    case TokenKind.KwIf() -> "KwIf";
+    case TokenKind.KwThen() -> "KwThen";
+    case TokenKind.KwElse() -> "KwElse";
+    case TokenKind.KwLet() -> "KwLet";
+    case TokenKind.KwIn() -> "KwIn";
+    case TokenKind.LeftParen() -> "LeftParen";
+    case TokenKind.RightParen() -> "RightParen";
+    case TokenKind.LeftBracket() -> "LeftBracket";
+    case TokenKind.RightBracket() -> "RightBracket";
+    case TokenKind.LeftBrace() -> "LeftBrace";
+    case TokenKind.RightBrace() -> "RightBrace";
+    case TokenKind.Comma() -> "Comma";
+    case TokenKind.Colon() -> "Colon";
+    case TokenKind.Equal() -> "Equal";
+    case TokenKind.Arrow() -> "Arrow";
+    case TokenKind.Pipe() -> "Pipe";
+    case TokenKind.Dot() -> "Dot";
+    case TokenKind.Plus() -> "Plus";
+    case TokenKind.Minus() -> "Minus";
+    case TokenKind.Star() -> "Star";
+    case TokenKind.Slash() -> "Slash";
+    case TokenKind.Percent() -> "Percent";
+    case TokenKind.EqualEqual() -> "EqualEqual";
+    case TokenKind.NotEqual() -> "NotEqual";
+    case TokenKind.Less() -> "Less";
+    case TokenKind.LessEqual() -> "LessEqual";
+    case TokenKind.Greater() -> "Greater";
+    case TokenKind.GreaterEqual() -> "GreaterEqual";
+    case TokenKind.Backslash() -> "Backslash";
+    case TokenKind.Newline() -> "Newline";
+    case TokenKind.Eof() -> "Eof";
+};

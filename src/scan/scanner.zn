@@ -1,0 +1,461 @@
+package scan;
+
+import zeron.collections.ArrayList;
+
+/// A problem in the source text, with the place where it was found.
+public type ScanError = (message: String, line: Int, column: Int);
+
+/// The tokens, or the first problem that stopped the scan.
+///
+/// A caller reads `error` first. When it is `None`, `tokens` ends with an `Eof` token.
+public type ScanOutcome = (tokens: ArrayList<Token>, error: Option<ScanError>);
+
+/// Turns source text into tokens.
+///
+/// The scan runs in two steps. `scanAll` splits the text and keeps every line break.
+/// `joinLines` then removes the line breaks that do not end a line, so the parser never
+/// sees a break inside an expression.
+public fn scan(text: String): ScanOutcome {
+    let raw = scanAll(text);
+    return match (raw.error) {
+        case Option.Some(problem) -> ScanOutcome.new(raw.tokens, Option.Some(problem));
+        case Option.None() -> ScanOutcome.new(joinLines(raw.tokens), Option.None());
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Splitting
+// ---------------------------------------------------------------------------
+
+fn scanAll(text: String): ScanOutcome {
+    let mut tokens = ArrayList<Token>.empty();
+    let mut index = 0;
+    let mut line = 1;
+    let mut column = 1;
+    let size = text.length();
+
+    while (index < size) {
+        let code = codeAt(text, index);
+
+        // Space and tab.
+        if (code == 32 or code == 9) {
+            index += 1;
+            column += 1;
+            continue;
+        }
+
+        // A carriage return is not a line break of its own. The \n that follows is.
+        if (code == 13) {
+            index += 1;
+            continue;
+        }
+
+        if (code == 10) {
+            tokens.add(Token.new(TokenKind.Newline(), "\n", line, column));
+            index += 1;
+            line += 1;
+            column = 1;
+            continue;
+        }
+
+        // A hyphen starts an arrow, a comment, or subtraction.
+        if (code == 45) {
+            let following = codeAt(text, index + 1);
+            if (following == 62) {
+                tokens.add(Token.new(TokenKind.Arrow(), "->", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            if (following == 45) {
+                while (index < size and codeAt(text, index) != 10) {
+                    index += 1;
+                    column += 1;
+                }
+                continue;
+            }
+            tokens.add(Token.new(TokenKind.Minus(), "-", line, column));
+            index += 1;
+            column += 1;
+            continue;
+        }
+
+        // A name or a keyword: a letter, then letters, digits, or _.
+        if (isLetter(code)) {
+            let start = index;
+            let startColumn = column;
+            while (index < size and isNamePart(codeAt(text, index))) {
+                index += 1;
+                column += 1;
+            }
+            let name = text.substring(start, index).getOrElse("");
+            tokens.add(Token.new(keywordKind(name), name, line, startColumn));
+            continue;
+        }
+
+        // A number. It is a float only when a digit follows the dot, so `f.ext` and
+        // `days.days` stay a name, a dot, and a name.
+        if (isDigit(code)) {
+            let start = index;
+            let startColumn = column;
+            while (index < size and isNumberPart(codeAt(text, index))) {
+                index += 1;
+                column += 1;
+            }
+            let mut kind = TokenKind.IntLiteral();
+            if (codeAt(text, index) == 46 and isDigit(codeAt(text, index + 1))) {
+                kind = TokenKind.FloatLiteral();
+                index += 1;
+                column += 1;
+                while (index < size and isNumberPart(codeAt(text, index))) {
+                    index += 1;
+                    column += 1;
+                }
+            }
+            let digits = text.substring(start, index).getOrElse("").replace("_", "");
+            tokens.add(Token.new(kind, digits, line, startColumn));
+            continue;
+        }
+
+        // A string. Escapes are decoded here, so the parser gets the value.
+        if (code == 34) {
+            let startLine = line;
+            let startColumn = column;
+            let mut value = "";
+            let mut closed = false;
+            index += 1;
+            column += 1;
+
+            while (index < size) {
+                let inner = codeAt(text, index);
+
+                if (inner == 34) {
+                    index += 1;
+                    column += 1;
+                    closed = true;
+                    break;
+                }
+
+                if (inner == 10) {
+                    value = value + "\n";
+                    index += 1;
+                    line += 1;
+                    column = 1;
+                    continue;
+                }
+
+                if (inner == 92) {
+                    if (index + 1 >= size) {
+                        break;
+                    }
+                    let escape = codeAt(text, index + 1);
+
+                    if (escape == 34) {
+                        value = value + "\"";
+                        index += 2;
+                        column += 2;
+                        continue;
+                    }
+                    if (escape == 92) {
+                        value = value + "\\";
+                        index += 2;
+                        column += 2;
+                        continue;
+                    }
+                    if (escape == 110) {
+                        value = value + "\n";
+                        index += 2;
+                        column += 2;
+                        continue;
+                    }
+                    if (escape == 114) {
+                        value = value + "\r";
+                        index += 2;
+                        column += 2;
+                        continue;
+                    }
+                    if (escape == 116) {
+                        value = value + "\t";
+                        index += 2;
+                        column += 2;
+                        continue;
+                    }
+                    if (escape == 117) {
+                        let open = index + 2;
+                        if (codeAt(text, open) != 123) {
+                            return failure(tokens, "expected { after \\u", line, column);
+                        }
+                        let mut cursor = open + 1;
+                        let mut hex = "";
+                        while (cursor < size and codeAt(text, cursor) != 125) {
+                            hex = hex + charText(text, cursor);
+                            cursor += 1;
+                        }
+                        if (cursor >= size) {
+                            return failure(tokens, "unterminated \\u{...}", line, column);
+                        }
+                        let codePoint = parseHex(hex);
+                        if (codePoint < 0 or codePoint > 1114111) {
+                            return failure(tokens, "not a Unicode value", line, column);
+                        }
+                        if (codePoint >= 55296 and codePoint <= 57343) {
+                            return failure(tokens, "not a Unicode value", line, column);
+                        }
+                        // The range checks above make the fallback unreachable.
+                        value = value + codePoint.toChar().getOrElse('?').toString();
+                        column += cursor + 1 - index;
+                        index = cursor + 1;
+                        continue;
+                    }
+                    return failure(tokens, "unknown escape", line, column);
+                }
+
+                value = value + charText(text, index);
+                index += 1;
+                column += 1;
+            }
+
+            if (not closed) {
+                return failure(tokens, "unterminated string", startLine, startColumn);
+            }
+            tokens.add(Token.new(TokenKind.StrLiteral(), value, startLine, startColumn));
+            continue;
+        }
+
+        // Two-character operators that start with =, <, >, !, or |.
+        if (code == 61) {
+            if (codeAt(text, index + 1) == 61) {
+                tokens.add(Token.new(TokenKind.EqualEqual(), "==", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            tokens.add(Token.new(TokenKind.Equal(), "=", line, column));
+            index += 1;
+            column += 1;
+            continue;
+        }
+        if (code == 60) {
+            if (codeAt(text, index + 1) == 61) {
+                tokens.add(Token.new(TokenKind.LessEqual(), "<=", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            tokens.add(Token.new(TokenKind.Less(), "<", line, column));
+            index += 1;
+            column += 1;
+            continue;
+        }
+        if (code == 62) {
+            if (codeAt(text, index + 1) == 61) {
+                tokens.add(Token.new(TokenKind.GreaterEqual(), ">=", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            tokens.add(Token.new(TokenKind.Greater(), ">", line, column));
+            index += 1;
+            column += 1;
+            continue;
+        }
+        if (code == 33) {
+            if (codeAt(text, index + 1) == 61) {
+                tokens.add(Token.new(TokenKind.NotEqual(), "!=", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            return failure(tokens, "expected = after !", line, column);
+        }
+        if (code == 124) {
+            if (codeAt(text, index + 1) == 62) {
+                tokens.add(Token.new(TokenKind.Pipe(), "|>", line, column));
+                index += 2;
+                column += 2;
+                continue;
+            }
+            return failure(tokens, "expected > after |", line, column);
+        }
+
+        // One-character punctuation. `Eof` means "no symbol here", because the empty
+        // result of `symbolKind` needs a value of a fixed type.
+        let single = symbolKind(code).getOrElse(TokenKind.Eof());
+        if (single is TokenKind.Eof) {
+            return failure(tokens, "unexpected character", line, column);
+        }
+        tokens.add(Token.new(single, charText(text, index), line, column));
+        index += 1;
+        column += 1;
+        continue;
+    }
+
+    tokens.add(Token.new(TokenKind.Eof(), "", line, column));
+    return ScanOutcome.new(tokens, Option.None());
+}
+
+// ---------------------------------------------------------------------------
+// Line breaks
+// ---------------------------------------------------------------------------
+
+/// Removes the line breaks that do not end a line.
+///
+/// A break is dropped when the last kept token is a binary operator, `|>`, `=`, `,`, `->`,
+/// or an open bracket. A break is also dropped when the next token is `in`, `then`, or
+/// `else`. Only the first break in a run is dropped, so a blank line still ends the line.
+fn joinLines(tokens: ArrayList<Token>): ArrayList<Token> {
+    let mut kept = ArrayList<Token>.empty();
+    let mut pending = 0;
+    let mut pendingLine = 1;
+    let mut pendingColumn = 1;
+    let mut previous: TokenKind = TokenKind.Eof();
+    let mut hasPrevious = false;
+
+    for (let token in tokens) {
+        if (token.kind is TokenKind.Newline) {
+            if (pending == 0) {
+                pendingLine = token.line;
+                pendingColumn = token.column;
+            }
+            pending += 1;
+            continue;
+        }
+
+        if (pending > 0) {
+            let mut dropped = 0;
+            if (hasPrevious and keepsLineOpen(previous)) {
+                dropped = 1;
+            } else if (joinsLine(token.kind)) {
+                dropped = 1;
+            }
+            let mut left = pending - dropped;
+            while (left > 0) {
+                kept.add(Token.new(TokenKind.Newline(), "\n", pendingLine, pendingColumn));
+                left -= 1;
+            }
+            pending = 0;
+        }
+
+        kept.add(token);
+        previous = token.kind;
+        hasPrevious = true;
+    }
+
+    return kept;
+}
+
+/// Whether a line that ends with this token continues on the next line.
+fn keepsLineOpen(kind: TokenKind): Boolean = match (kind) {
+    case TokenKind.Pipe() -> true;
+    case TokenKind.Equal() -> true;
+    case TokenKind.Comma() -> true;
+    case TokenKind.Arrow() -> true;
+    case TokenKind.LeftParen() -> true;
+    case TokenKind.LeftBracket() -> true;
+    case TokenKind.LeftBrace() -> true;
+    case TokenKind.Less() -> true;
+    case TokenKind.Plus() -> true;
+    case TokenKind.Minus() -> true;
+    case TokenKind.Star() -> true;
+    case TokenKind.Slash() -> true;
+    case TokenKind.Percent() -> true;
+    case TokenKind.EqualEqual() -> true;
+    case TokenKind.NotEqual() -> true;
+    case TokenKind.LessEqual() -> true;
+    case TokenKind.Greater() -> true;
+    case TokenKind.GreaterEqual() -> true;
+    case TokenKind.KwAnd() -> true;
+    case TokenKind.KwOr() -> true;
+    case TokenKind.KwIs() -> true;
+    case _ -> false;
+};
+
+/// Whether a line that starts with this token belongs to the line before it.
+fn joinsLine(kind: TokenKind): Boolean = match (kind) {
+    case TokenKind.KwIn() -> true;
+    case TokenKind.KwThen() -> true;
+    case TokenKind.KwElse() -> true;
+    case _ -> false;
+};
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn failure(tokens: ArrayList<Token>, message: String, line: Int, column: Int): ScanOutcome =
+    ScanOutcome.new(tokens, Option.Some(ScanError.new(message, line, column)));
+
+/// The code unit at `index`, or -1 when the index is outside the text.
+fn codeAt(text: String, index: Int): Int {
+    if (index < 0 or index >= text.length()) return -1;
+    return text.at(index).getOrElse(' ').toInt();
+}
+
+/// One character of the text as a one-character string.
+fn charText(text: String, index: Int): String = text.substring(index, index + 1).getOrElse("");
+
+fn isDigit(code: Int): Boolean = code >= 48 and code <= 57;
+
+fn isLetter(code: Int): Boolean = (code >= 97 and code <= 122) or (code >= 65 and code <= 90);
+
+fn isNamePart(code: Int): Boolean = isLetter(code) or isDigit(code) or code == 95;
+
+fn isNumberPart(code: Int): Boolean = isDigit(code) or code == 95;
+
+fn keywordKind(name: String): TokenKind {
+    if (name == "script") return TokenKind.KwScript();
+    if (name == "param") return TokenKind.KwParam();
+    if (name == "def") return TokenKind.KwDef();
+    if (name == "and") return TokenKind.KwAnd();
+    if (name == "or") return TokenKind.KwOr();
+    if (name == "not") return TokenKind.KwNot();
+    if (name == "is") return TokenKind.KwIs();
+    if (name == "true") return TokenKind.KwTrue();
+    if (name == "false") return TokenKind.KwFalse();
+    if (name == "if") return TokenKind.KwIf();
+    if (name == "then") return TokenKind.KwThen();
+    if (name == "else") return TokenKind.KwElse();
+    if (name == "let") return TokenKind.KwLet();
+    if (name == "in") return TokenKind.KwIn();
+    return TokenKind.Identifier();
+}
+
+fn symbolKind(code: Int): Option<TokenKind> = match (code) {
+    case 40 -> Option<TokenKind>.Some(TokenKind.LeftParen());
+    case 41 -> Option<TokenKind>.Some(TokenKind.RightParen());
+    case 91 -> Option<TokenKind>.Some(TokenKind.LeftBracket());
+    case 93 -> Option<TokenKind>.Some(TokenKind.RightBracket());
+    case 123 -> Option<TokenKind>.Some(TokenKind.LeftBrace());
+    case 125 -> Option<TokenKind>.Some(TokenKind.RightBrace());
+    case 44 -> Option<TokenKind>.Some(TokenKind.Comma());
+    case 58 -> Option<TokenKind>.Some(TokenKind.Colon());
+    case 46 -> Option<TokenKind>.Some(TokenKind.Dot());
+    case 43 -> Option<TokenKind>.Some(TokenKind.Plus());
+    case 42 -> Option<TokenKind>.Some(TokenKind.Star());
+    case 47 -> Option<TokenKind>.Some(TokenKind.Slash());
+    case 37 -> Option<TokenKind>.Some(TokenKind.Percent());
+    case 92 -> Option<TokenKind>.Some(TokenKind.Backslash());
+    case _ -> Option<TokenKind>.None();
+};
+
+/// Reads the hexadecimal digits of a `\u{...}` escape. Returns -1 when the text is not
+/// one to six hexadecimal digits.
+fn parseHex(digits: String): Int {
+    if (digits.length() < 1 or digits.length() > 6) return -1;
+    let mut value = 0;
+    let mut index = 0;
+    while (index < digits.length()) {
+        let digit = hexDigit(codeAt(digits, index));
+        if (digit < 0) return -1;
+        value = value * 16 + digit;
+        index += 1;
+    }
+    return value;
+}
+
+fn hexDigit(code: Int): Int {
+    if (isDigit(code)) return code - 48;
+    if (code >= 97 and code <= 102) return code - 87;
+    if (code >= 65 and code <= 70) return code - 55;
+    return -1;
+}

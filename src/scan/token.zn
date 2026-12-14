@@ -1,0 +1,55 @@
+package scan;
+
+/// What a token is. Keywords get one case each, so the parser never compares text.
+public type TokenKind =
+      Identifier
+    | IntLiteral
+    | FloatLiteral
+    | StrLiteral
+    | KwScript
+    | KwParam
+    | KwDef
+    | KwAnd
+    | KwOr
+    | KwNot
+    | KwIs
+    | KwTrue
+    | KwFalse
+    | KwIf
+    | KwThen
+    | KwElse
+    | KwLet
+    | KwIn
+    | LeftParen
+    | RightParen
+    | LeftBracket
+    | RightBracket
+    | LeftBrace
+    | RightBrace
+    | Comma
+    | Colon
+    | Equal
+    | Arrow
+    | Pipe
+    | Dot
+    | Plus
+    | Minus
+    | Star
+    | Slash
+    | Percent
+    | EqualEqual
+    | NotEqual
+    | Less
+    | LessEqual
+    | Greater
+    | GreaterEqual
+    | Backslash
+    | Newline
+    | Eof;
+
+/// One token, with the place where it starts.
+///
+/// `text` holds the name for an identifier or a keyword, the digits for a number with the
+/// `_` separators removed, the decoded value for a string, and the symbol itself for a
+/// punctuation token.
+public type Token = (kind: TokenKind, text: String, line: Int, column: Int);
