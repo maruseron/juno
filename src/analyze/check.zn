@@ -19,7 +19,7 @@ import parse.TypeRef;
 /// item type. A stage stops at the first error, so `analyze` reports one error and no
 /// tree.
 public fn analyze(script: Script): AnalyzeOutcome {
-    let mut errors: &ArrayList<AnalyzeError> = ArrayList<AnalyzeError>.empty();
+    let errors = ArrayList<AnalyzeError>.empty();
     let checked = checkScript(script, errors);
     if (errors.size > 0) {
         let first = errors.at(0).getOrElse(AnalyzeError.new("the script did not check", 1, 1));
@@ -81,13 +81,13 @@ fn bindingOf(scope: &ArrayList<Binding>, name: String): Binding =
         case Option.None() -> emptyBinding();
     };
 
-fn copyInto(target: &ArrayList<Binding>, scope: &ArrayList<Binding>): Unit {
+fn copyInto(target: &ArrayList<Binding>, scope: ArrayList<Binding>): Unit {
     for (let item in scope) target.add(item);
 }
 
 /// A scope for a body: the names around it, then the names it adds.
-fn innerScope(scope: &ArrayList<Binding>): &ArrayList<Binding> {
-    let mut inner: &ArrayList<Binding> = ArrayList<Binding>.empty();
+fn innerScope(scope: ArrayList<Binding>): &ArrayList<Binding> {
+    let inner: &ArrayList<Binding> = ArrayList<Binding>.empty();
     copyInto(inner, scope);
     return inner;
 }
@@ -97,7 +97,7 @@ fn innerScope(scope: &ArrayList<Binding>): &ArrayList<Binding> {
 // ---------------------------------------------------------------------------
 
 fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript {
-    let mut scope: &ArrayList<Binding> = ArrayList<Binding>.empty();
+    let scope: &ArrayList<Binding> = ArrayList<Binding>.empty();
 
     // Every def is in scope before any body is checked, so the order of the defs does not
     // matter. A script param may call a def too.
@@ -108,7 +108,7 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
         addBinding(scope, paramBinding(item, errors), item.line, item.column, errors);
     }
 
-    let mut params = ArrayList<CheckedParam>.empty();
+    let params = ArrayList<CheckedParam>.empty();
     for (let item in script.params) {
         let kind = bindingOf(scope, item.name).kind;
         let value = checkExpression(item.value, scope, Option.Some(kind), errors);
@@ -123,7 +123,7 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
         params.add(CheckedParam.new(item.name, kind, value));
     }
 
-    let mut checkedDefs = ArrayList<CheckedDef>.empty();
+    let checkedDefs = ArrayList<CheckedDef>.empty();
     for (let item in script.defs) {
         checkedDefs.add(checkDef(item, scope, errors));
     }
@@ -133,7 +133,7 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
     // The effect of a def comes from its body, and a def may call a def that calls it
     // back, so the footprints settle after the bodies are known.
     let table = defFootprints(checkedDefs);
-    let mut defs = ArrayList<CheckedDef>.empty();
+    let defs = ArrayList<CheckedDef>.empty();
     for (let item in checkedDefs) {
         defs.add(
             CheckedDef.new(
@@ -184,8 +184,8 @@ fn defBinding(item: DefDecl, errors: &ArrayList<AnalyzeError>): Binding {
             item.column
         );
     }
-    let mut params = ArrayList<CallParam>.empty();
-    let mut kinds = ArrayList<ValueType>.empty();
+    let params = ArrayList<CallParam>.empty();
+    let kinds = ArrayList<ValueType>.empty();
     for (let param in item.params) {
         let kind = resolveType(param.kind, errors, item.line, item.column);
         params.add(CallParam.new(param.name, kind, false));
@@ -215,12 +215,12 @@ fn paramBinding(item: ParamDecl, errors: &ArrayList<AnalyzeError>): Binding {
 
 fn checkDef(
     item: DefDecl,
-    scope: &ArrayList<Binding>,
+    scope: ArrayList<Binding>,
     errors: &ArrayList<AnalyzeError>
 ): CheckedDef {
-    let mut inner = innerScope(scope);
-    let mut kinds = ArrayList<ValueType>.empty();
-    let mut locals = ArrayList<CheckedLocal>.empty();
+    let inner = innerScope(scope);
+    let kinds = ArrayList<ValueType>.empty();
+    let locals = ArrayList<CheckedLocal>.empty();
     for (let param in item.params) {
         let kind = resolveType(param.kind, errors, item.line, item.column);
         kinds.add(kind);
@@ -305,7 +305,7 @@ fn resolveTypes(
     line: Int,
     column: Int
 ): ArrayList<ValueType> {
-    let mut kinds = ArrayList<ValueType>.empty();
+    let kinds = ArrayList<ValueType>.empty();
     for (let item in args) kinds.add(resolveType(item, errors, line, column));
     return kinds;
 }
@@ -342,7 +342,7 @@ fn recordTypeOf(
     line: Int,
     column: Int
 ): ValueType {
-    let mut kinds = ArrayList<FieldOf>.empty();
+    let kinds = ArrayList<FieldOf>.empty();
     for (let field in fields) {
         kinds.add(FieldOf.new(field.name, resolveType(field.kind, errors, line, column)));
     }
@@ -390,14 +390,14 @@ fn paramsHaveVariable(params: ArrayList<ValueType>): Boolean {
 // Generic type variables
 // ---------------------------------------------------------------------------
 
-fn findTypeBinding(subs: &ArrayList<TypeBinding>, name: String): Option<ValueType> {
+fn findTypeBinding(subs: ArrayList<TypeBinding>, name: String): Option<ValueType> {
     for (let item in subs) {
         if (item.name == name) return Option.Some(item.kind);
     }
     return Option<ValueType>.None();
 }
 
-fn boundType(subs: &ArrayList<TypeBinding>, name: String): ValueType =
+fn boundType(subs: ArrayList<TypeBinding>, name: String): ValueType =
     match (findTypeBinding(subs, name)) {
         case Option.Some(kind) -> kind;
         case Option.None() -> ValueType.VariableType(name);
@@ -420,7 +420,7 @@ fn resolvedParams(
     params: ArrayList<ValueType>,
     subs: &ArrayList<TypeBinding>
 ): ArrayList<ValueType> {
-    let mut kinds = ArrayList<ValueType>.empty();
+    let kinds = ArrayList<ValueType>.empty();
     for (let item in params) kinds.add(resolve(item, subs));
     return kinds;
 }
@@ -429,7 +429,7 @@ fn resolvedFields(
     fields: ArrayList<FieldOf>,
     subs: &ArrayList<TypeBinding>
 ): ArrayList<FieldOf> {
-    let mut kinds = ArrayList<FieldOf>.empty();
+    let kinds = ArrayList<FieldOf>.empty();
     for (let field in fields) kinds.add(FieldOf.new(field.name, resolve(field.kind, subs)));
     return kinds;
 }
@@ -698,7 +698,7 @@ fn checkLet(
             errors
         );
     }
-    let mut inner = innerScope(scope);
+    let inner = innerScope(scope);
     inner.add(Binding.new(name, kind, Origin.Local(name), emptyCallParams()));
     let bodyValue = checkExpression(body, inner, expected, errors);
     return Checked.new(bodyValue.kind, CheckedTree.Let(name, kind, checked, bodyValue), spot(node));
@@ -732,7 +732,7 @@ fn checkLambda(
     params: ArrayList<String>,
     body: Node,
     node: Node,
-    scope: &ArrayList<Binding>,
+    scope: ArrayList<Binding>,
     expected: Option<ValueType>,
     errors: &ArrayList<AnalyzeError>
 ): Checked {
@@ -746,9 +746,9 @@ fn checkLambda(
             node.column
         );
     }
-    let mut inner = innerScope(scope);
-    let mut locals = ArrayList<CheckedLocal>.empty();
-    let mut kinds = ArrayList<ValueType>.empty();
+    let inner = innerScope(scope);
+    let locals = ArrayList<CheckedLocal>.empty();
+    let kinds = ArrayList<ValueType>.empty();
     let mut index = 0;
     while (index < params.size) {
         let name = params.at(index).getOrElse("");
@@ -811,7 +811,7 @@ fn checkList(
     expected: Option<ValueType>,
     errors: &ArrayList<AnalyzeError>
 ): Checked {
-    let mut checked = ArrayList<Checked>.empty();
+    let checked = ArrayList<Checked>.empty();
     if (items.size == 0) {
         return Checked.new(
             emptyListKind(expected, node, errors),
@@ -877,8 +877,8 @@ fn checkRecord(
     scope: &ArrayList<Binding>,
     errors: &ArrayList<AnalyzeError>
 ): Checked {
-    let mut checked = ArrayList<CheckedField>.empty();
-    let mut kinds = ArrayList<FieldOf>.empty();
+    let checked = ArrayList<CheckedField>.empty();
+    let kinds = ArrayList<FieldOf>.empty();
     for (let field in fields) {
         let value = checkExpression(field.value, scope, Option<ValueType>.None(), errors);
         checked.add(CheckedField.new(field.name, value));
@@ -1116,13 +1116,13 @@ fn builtinOf(name: String, step: Step): Target =
     Target.new(name, stepType(step), Origin.Builtin(name), stepParams(step));
 
 fn stepType(step: Step): ValueType {
-    let mut kinds = ArrayList<ValueType>.empty();
+    let kinds = ArrayList<ValueType>.empty();
     for (let param in step.params) kinds.add(param.kind);
     return ValueType.FunctionType(kinds, step.result);
 }
 
 fn stepParams(step: Step): ArrayList<CallParam> {
-    let mut params = ArrayList<CallParam>.empty();
+    let params = ArrayList<CallParam>.empty();
     for (let param in step.params) {
         params.add(CallParam.new(param.name, param.kind, param.optional));
     }
@@ -1137,13 +1137,13 @@ fn callTarget(
     scope: &ArrayList<Binding>,
     errors: &ArrayList<AnalyzeError>
 ): Checked {
-    let mut subs: &ArrayList<TypeBinding> = ArrayList<TypeBinding>.empty();
+    let subs = ArrayList<TypeBinding>.empty();
     let pairs = pairsOf(stage.args);
-    let mut slots: &ArrayList<Slot> = ArrayList<Slot>.empty();
+    let slots= ArrayList<Slot>.empty();
     placeNamed(target, pairs, hasValue(piped), slots, node, errors);
     placePositional(target, pairs, hasValue(piped), slots, node, errors);
 
-    let mut args = ArrayList<CheckedArg>.empty();
+    let args = ArrayList<CheckedArg>.empty();
     let mut index = 0;
     while (index < target.params.size) {
         let param = target.params.at(index).getOrElse(CallParam.new("", ValueType.UnitType(), true));
@@ -1198,7 +1198,7 @@ fn targetResult(kind: ValueType): ValueType = match (kind) {
 };
 
 fn pairsOf(args: ArrayList<Arg>): ArrayList<ArgPair> {
-    let mut pairs = ArrayList<ArgPair>.empty();
+    let pairs = ArrayList<ArgPair>.empty();
     for (let item in args) pairs.add(pairOf(item));
     return pairs;
 }
@@ -1287,14 +1287,14 @@ fn positionOf(params: ArrayList<CallParam>, name: String): Int {
     return -1;
 }
 
-fn hasSlot(slots: &ArrayList<Slot>, index: Int): Boolean {
+fn hasSlot(slots: ArrayList<Slot>, index: Int): Boolean {
     for (let item in slots) {
         if (item.index == index) return true;
     }
     return false;
 }
 
-fn slotValue(slots: &ArrayList<Slot>, index: Int): Node {
+fn slotValue(slots: ArrayList<Slot>, index: Int): Node {
     for (let item in slots) {
         if (item.index == index) return item.value;
     }

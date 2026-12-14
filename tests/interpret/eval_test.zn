@@ -162,7 +162,7 @@ fn execute(script: CheckedScript): RunOutcome performs TestFailure =
     };
 
 fn failedRun(message: String): RunOutcome {
-    let mut errors = ArrayList<RunError>.empty();
+    let errors = ArrayList<RunError>.empty();
     errors.add(RunError.new(message, 0, 0));
     return RunOutcome.new(Value.UnitValue(), ArrayList<PlanEntry>.empty(), 0, errors);
 }

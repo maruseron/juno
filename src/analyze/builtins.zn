@@ -52,7 +52,7 @@ public fn isPure(impact: Effect): Boolean =
 
 /// The kinds in a fixed order, for a badge or a message: `read delete`.
 public fn effectText(impact: Effect): String {
-    let mut kinds = ArrayList<String>.empty();
+    let kinds = ArrayList<String>.empty();
     if (impact.reads) kinds.add("read");
     if (impact.writes) kinds.add("write");
     if (impact.moves) kinds.add("move");
@@ -100,13 +100,13 @@ public type Step = (
 fn noPath(): ArrayList<Int> = ArrayList<Int>.empty();
 
 fn pathAt(index: Int): ArrayList<Int> {
-    let mut positions = ArrayList<Int>.empty();
+    let positions = ArrayList<Int>.empty();
     positions.add(index);
     return positions;
 }
 
 fn pathsAt(first: Int, second: Int): ArrayList<Int> {
-    let mut positions = ArrayList<Int>.empty();
+    let positions = ArrayList<Int>.empty();
     positions.add(first);
     positions.add(second);
     return positions;
@@ -367,20 +367,20 @@ fn functionOf(params: ArrayList<ValueType>, result: ValueType): ValueType =
 fn params0(): ArrayList<ParamSpec> = ArrayList<ParamSpec>.empty();
 
 fn params1(a: ParamSpec): ArrayList<ParamSpec> {
-    let mut list = ArrayList<ParamSpec>.empty();
+    let list = ArrayList<ParamSpec>.empty();
     list.add(a);
     return list;
 }
 
 fn params2(a: ParamSpec, b: ParamSpec): ArrayList<ParamSpec> {
-    let mut list = ArrayList<ParamSpec>.empty();
+    let list = ArrayList<ParamSpec>.empty();
     list.add(a);
     list.add(b);
     return list;
 }
 
 fn params3(a: ParamSpec, b: ParamSpec, c: ParamSpec): ArrayList<ParamSpec> {
-    let mut list = ArrayList<ParamSpec>.empty();
+    let list = ArrayList<ParamSpec>.empty();
     list.add(a);
     list.add(b);
     list.add(c);
@@ -388,13 +388,13 @@ fn params3(a: ParamSpec, b: ParamSpec, c: ParamSpec): ArrayList<ParamSpec> {
 }
 
 fn types1(a: ValueType): ArrayList<ValueType> {
-    let mut list = ArrayList<ValueType>.empty();
+    let list = ArrayList<ValueType>.empty();
     list.add(a);
     return list;
 }
 
 fn types2(a: ValueType, b: ValueType): ArrayList<ValueType> {
-    let mut list = ArrayList<ValueType>.empty();
+    let list = ArrayList<ValueType>.empty();
     list.add(a);
     list.add(b);
     return list;
