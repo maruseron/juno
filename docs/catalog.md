@@ -5,9 +5,10 @@ is not only an interpreter.
 
 ## Status
 
-The name and path rules, source normalization, and metadata model are implemented in
-`src/catalog/` and tested. The catalog commands and the command-line front end are still
-planned. Until they land, `src/juno.zn` is a placeholder and there is no `juno` command.
+The name and path rules, source normalization, metadata model, and catalog store
+operations are implemented in `src/catalog/` and tested. The store exposes `add`, `load`,
+`list`, `show`, `remove`, `verify`, and `refresh`. The command-line front end is still
+planned, so `src/juno.zn` is a placeholder and there is no `juno` command yet.
 
 ## Jobs
 
@@ -53,8 +54,9 @@ The name must be unique. The source and the facts sit side by side:
 catalog/
   clean_logs.juno        the source that runs
   clean_logs.meta        name, hash, description, params, footprints, analyzer version
-  removed/
+  .removed/
     clean_logs-<timestamp>.juno
+    clean_logs-<timestamp>.meta
 ```
 
 The `.meta` file is plain text, one `key: value` per line. A user can read it. It is
@@ -111,7 +113,8 @@ hash can be told apart from an edited source; it never matches current source.
 
 `param` is repeatable and its order is meaningful. A param is `name|type` with no
 default, or `name|type|default` where the third field is the default's source text. A
-repeated param name is malformed.
+repeated param name is malformed. The current store writes the name and canonical type
+and omits the default field; the source remains authoritative for defaults.
 
 The five declared effect kinds are tri-state. `none` means the analyzer found no such
 effect. `known` means the effect is present and every path of that kind is named.
@@ -120,11 +123,17 @@ is repeatable, only for a `known` kind, and its order is meaningful. A `known` k
 at least one path; `none` and `unknown` must have none. Per-kind state keeps an unknown
 path of one kind from hiding a known path of another.
 
+The analyzer currently proves the union of paths without saying which kind owns each one.
+The store records those paths as `known` only when exactly one disk kind is present. When
+several disk kinds are present it records the kinds correctly and marks each present disk
+kind `unknown`, rather than attributing a path to the wrong kind. Time has no paths.
+
 ### Runs
 
 Before the first run, every `observed-*` and `last-*` key is omitted. Absence means never
 run; it does not mean zeros. Once present, all of them are present together or the file
-is malformed.
+is malformed. The store reads, preserves, and drops run records, but the planned `run`
+command is the only writer of a new record.
 
 `observed-planned` is the number of plan entries the interpreter produced.
 `observed-executed` is how many the executor completed. The executor stops at the first
@@ -154,16 +163,26 @@ stored count would be a cache of a cache.
 
 ### When metadata is rebuilt
 
-A rebuild is safe when Juno already holds the source and has just analyzed it
-successfully, and no file change is in flight. Those opportunities are `add`, `check`,
-`verify`, and `run`. At one of them, Juno rebuilds the metadata when it is missing,
-malformed, has a disagreeing name, has a hash that no longer matches the normalized
-source, or has an analyzer version that differs from the running program. `run` also
-writes the observed facts after execution.
+`add` writes the metadata after a successful analysis, and `refresh` rebuilds it from the
+current source. Both are safe opportunities: Juno holds the source, a new analysis
+succeeded, and no file change is in flight. A newer `format` is never overwritten.
 
-`list` and `show` never rewrite metadata: inspection must work on a broken script and must
-not require a successful analysis. A newer `format` is never overwritten, even at a safe
-opportunity.
+`load`, `list`, `show`, and `verify` never rewrite metadata. They report a stale state
+instead: missing, malformed, a hash that no longer matches the normalized source, an
+analyzer version that differs from the running program, or a newer format. Inspection
+must work on a broken script and must not require a successful analysis.
+
+`add` writes the source before the metadata, so the source stays authoritative if the
+second write fails. `refresh` writes only the metadata unless normalization changes the
+source, in which case it writes the normalized source first. A failed analysis in
+`refresh` writes nothing, leaving the prior metadata byte-identical.
+
+A run record survives `refresh` when the content hash did not change. A changed hash
+drops every `observed-*` and `last-*` key, because the old run belongs to different
+source. An analyzer-only change keeps the run.
+
+`refresh` also deletes orphan metadata: a `*.meta` file with no matching `*.juno` source
+under the catalog root. It leaves `.removed/` and unrelated files alone.
 
 ## Where scripts live
 
@@ -171,9 +190,10 @@ opportunity.
 catalog is the single source of truth, so a script keeps working when the original
 moves. The cost is a copy, and that cost is small for a short script.
 
-The file name is the script name. The description comes from the `script` header. The
-metadata caches it so `list` need not parse every source, but the header wins if the two
-disagree.
+The source file stem is the script name, and the `script` header must declare the same
+name. `add` rejects a file whose header disagrees. The description comes from the `script`
+header. The metadata caches it as a fallback, and `list` prefers the header when the
+source parses.
 
 **Decided: no index file at first.** Juno reads the folder when it needs the list. A few
 hundred scripts cost a few hundred small reads. An index is a cache that can be wrong,
@@ -190,36 +210,50 @@ already solves.
 - Keeping every old version, and running one with `run <name>@<hash>`, comes after the
   first slice.
 
-## Commands
+## Store operations
 
-| Command | What it does |
+These operations are implemented. The command-line front end that will call them is
+planned.
+
+| Operation | What it does |
 | --- | --- |
-| `juno add <file>` | Scans, parses, and analyzes the script. Rejects it when it does not check. Copies it in and records the declared footprint. An existing name is updated in place. |
-| `juno list` | Name, description, line count, params, and effect badges. |
-| `juno show <name>` | Header, typed signature, declared and observed footprint, and source. |
-| `juno run <name> [args]` | Checks the script again, runs it, and records the observed footprint. |
-| `juno run <name> [args] --dry-run` | Prints the plan. Changes nothing. |
-| `juno run <name>@<hash> [args]` | Runs one stored version. Later, not in the first slice. |
-| `juno check <path>` | Analyzes a script without running it. |
-| `juno verify` | Analyzes every registered script. |
-| `juno remove <name>` | Unregisters the name and moves the source to `removed/`. The source is kept. |
+| `add <file> [--replace]` | Scans, parses, and analyzes the script. Rejects it when it does not check. Copies the normalized source in and records the declared facts. The same content is a no-op; different content under an existing name is an error unless `--replace` is given. |
+| `load <name>` | Reads one source and the state of its metadata. Never writes. |
+| `list` | Every valid `*.juno` directly under the root, sorted by name. Gives the description, line count, and metadata state. Skips invalid file names. Never writes. |
+| `show <name>` | The source, description, line count, metadata state, and cached facts. Never writes and works on a script that does not check. |
+| `verify` | Returns findings for missing, malformed, stale, or newer metadata, orphan metadata, unreadable sources, and scripts that do not check. Never writes and does not return a boolean. |
+| `refresh` | Rebuilds metadata from the current source, deletes orphan metadata, and reports what it could not do. This is the only operation that blesses hand edits. |
+| `remove <name>` | Moves the source and metadata into `.removed/` with a numeric suffix. Never deletes a script and never overwrites an earlier removed file. |
 
-`run` analyzes again even when `add` accepted the script, because the language can
-change under a stored version. Analysis is cheap.
+The planned commands add `run <name>`, `run --dry-run`, `check <path>`, and the argument
+parsing around these operations.
 
-`remove` unregisters the name and moves the source into `removed/` inside the catalog.
-Deleting a user's script is a surprise, so `remove` never deletes it. A separate command
-can, if the project wants one.
+`add` and `refresh` analyze the source, because the language can change under a stored
+script. Analysis is cheap.
+
+`remove` moves the source first and the metadata second, matching the write order of
+`add`. If only the source moves, the source still defines the entry and the orphan
+metadata can be cleaned by `refresh`.
+
+## Read-only guarantees
+
+`load`, `list`, `show`, and `verify` never create, rewrite, or delete a file. Tests
+snapshot the catalog before and after each one. `show` still returns the source of a
+broken script, so inspection never depends on a successful analysis.
+
+`refresh` is the only operation that accepts a hand edit as the new truth. It rewrites
+metadata only after a successful analysis and leaves the previous metadata untouched
+otherwise. A newer metadata format is never overwritten.
 
 ## Effect badges
 
-`list` shows a badge for each kind of effect in the declared footprint: reads, writes,
-deletes, moves, clock reads. A badge is a warning, not a proof:
+The cached declared footprint has a state for each kind: reads, writes, deletes, moves,
+and clock reads. A badge built from it is a warning, not a proof:
 
 - The badge comes from the analyzer, so it can be partial. A path that depends on a
   value is shown as unknown.
 - The badge carries the analyzer version. When the version differs from the running
-  program, `list` marks it as old until `check` or `run` refreshes it.
+  program, `list` reports the metadata as stale until `refresh` rebuilds it.
 
 ## Inspection
 

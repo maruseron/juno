@@ -1,8 +1,8 @@
 # Architecture
 
 One program holds every part of Juno. The program has five implemented stages. The
-catalog metadata model sits on top of them and is implemented; the catalog commands and
-the command line are planned.
+catalog metadata model and its store operations sit on top of them and are implemented;
+the command line is planned.
 
 ## The pipeline
 
@@ -215,10 +215,11 @@ The command line is planned. The table gives the intended commands.
 | `juno run <name> [args]` | Run a registered script. |
 | `juno run <name> [args] --dry-run` | Print the plan and change nothing. |
 | `juno run <name> [args] --yes` | Run without the confirmation prompt. |
-| `juno add <path>` | Check and register a script. |
+| `juno add <path>` | Check and register a script. The same content is a no-op; `--replace` accepts a change. |
 | `juno check <path>` | Scan, parse, and analyze a script without running it. |
-| `juno verify` | Check every registered script. |
-| `juno remove <name>` | Unregister a script and move its source to `removed/`. |
+| `juno verify` | Return findings for every registered script without writing. |
+| `juno refresh` | Rebuild catalog metadata from the current sources. |
+| `juno remove <name>` | Unregister a script and move its source and metadata to `.removed/`. |
 
 `juno run <name>@<hash>` waits for stored versions and is not part of the first slice.
 
@@ -235,7 +236,7 @@ src/
   interpret/         interpreter, snapshot reads, and the plan
   execute/           plan executor
   juno/host/         Zeron declarations for the Java facades
-  catalog/           name/path rules, source normalization, and metadata model
+  catalog/           names and paths, source hashing, metadata, and store operations
 docs/                design documents
 ```
 

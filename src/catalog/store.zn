@@ -1,0 +1,915 @@
+package catalog;
+
+import analyze.AnalyzeError;
+import analyze.Checked;
+import analyze.CheckedDef;
+import analyze.CheckedParam;
+import analyze.CheckedScript;
+import analyze.CheckedTree;
+import analyze.Footprint;
+import analyze.Spot;
+import analyze.ValueType;
+import analyze.analyze;
+import analyze.analyzerVersion;
+import analyze.emptyFootprint;
+import analyze.show as showKind;
+
+import java.lang.System;
+
+import juno.host.HostFiles;
+
+import parse.DefDecl;
+import parse.Expr;
+import parse.Node;
+import parse.ParamDecl;
+import parse.ParseError;
+import parse.Script;
+import parse.parse;
+
+import scan.ScanError;
+import scan.scan;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+
+// ---------------------------------------------------------------------------
+// Views and outcomes
+// ---------------------------------------------------------------------------
+/// Why a stored metadata file cannot be trusted without being rebuilt.
+///
+/// `Missing` means there is no metadata beside the source. `Malformed` means the file is
+/// present but does not decode. `HashMismatch` means the source changed. `AnalyzerChanged`
+/// means the stored badge came from another analyzer version. `Unreadable` means the file
+/// exists but could not be read.
+public type Reason =
+      Missing
+    | Malformed(problem: String)
+    | HashMismatch
+    | AnalyzerChanged(stored: Int, current: Int)
+    | Unreadable(problem: String);
+
+/// The state of one metadata file, relative to its source.
+///
+/// `Fresh` means the metadata is readable and describes the current source. `Rebuilt`
+/// means a write operation replaced it, with the reason it had to. `Stale` means a
+/// read-only operation saw a reason to rebuild but did not write. `FromNewerFormat` means
+/// the file is from a later format and must be left untouched.
+public type MetaState =
+      Fresh
+    | Rebuilt(reason: Reason)
+    | Stale(reason: Reason)
+    | FromNewerFormat(format: Int);
+
+/// One source and the metadata beside it, as `list` sees them.
+public type Listed =(
+    name: String,
+    description: String,
+    lines: Int,
+    state: MetaState,
+    meta: Option<Metadata>
+);
+
+/// The result of `list`. `problems` holds files that were skipped or could not be read.
+public type ListOutcome =(entries: ArrayList<Listed>, problems: ArrayList<String>);
+
+public type LoadOutcome =
+      Loaded(name: String, source: String, state: MetaState, meta: Option<Metadata>)
+    | NoSuchScript(name: String)
+    | LoadFailed(name: String, problem: String);
+
+public type ShowOutcome =
+      Shown(
+    name: String,
+    source: String,
+    state: MetaState,
+    meta: Option<Metadata>,
+    description: String,
+    lines: Int
+)
+    | NoSuchScript(name: String)
+    | ShowFailed(name: String, problem: String);
+
+public type AddOutcome =
+      Added(name: String, hash: String, replaced: Boolean, state: MetaState)
+    | Unchanged(name: String, hash: String)
+    | Rejected(problem: String)
+    | AddFailed(problem: String);
+
+public type RemoveOutcome =
+      Removed(name: String, source: String, meta: Option<String>)
+    | NoSuchScript(name: String)
+    | RemoveFailed(name: String, problem: String);
+
+/// One problem that `verify` found. `verify` returns findings, not a boolean, because a
+/// caller decides which findings matter.
+public type Finding =
+      MissingMeta(name: String)
+    | MalformedMeta(name: String, problem: String)
+    | NewerMeta(name: String, format: Int)
+    | HashMismatch(name: String)
+    | OldAnalyzer(name: String, stored: Int, current: Int)
+    | OrphanMeta(name: String)
+    | SourceUnreadable(name: String, problem: String)
+    | AnalysisFailed(name: String, message: String, line: Int, column: Int)
+    | InvalidFileName(fileName: String)
+    | CatalogUnreadable(problem: String);
+
+/// What `refresh` did. `rewritten` names the entries whose metadata was replaced,
+/// `deleted` names the orphan metadata files that were removed, and `findings` holds
+/// everything it could not do.
+public type RefreshOutcome =(
+    rewritten: ArrayList<String>,
+    deleted: ArrayList<String>,
+    findings: ArrayList<Finding>
+);
+
+/// The result of reading one file.
+type ReadResult =(text: Option<String>, problem: String);
+
+/// One metadata file and the source beside it.
+type Inspection =(state: MetaState, meta: Option<Metadata>);
+
+/// One directory listing.
+type Listing =(paths: ArrayList<DiskPath>, problem: String);
+
+/// The outcome of scanning and analyzing one source in memory. `script` is `None` when
+/// the source did not check, and the other fields carry the first problem.
+type Analysis =(script: Option<CheckedScript>, message: String, line: Int, column: Int);
+
+// ---------------------------------------------------------------------------
+// Add
+// ---------------------------------------------------------------------------
+/// Registers the script in `file` under the catalog at `root`.
+///
+/// The name is the source file stem. The file is scanned, parsed, and analyzed before
+/// anything is written, so a rejected script leaves the catalog untouched. The normalized
+/// source is written first and the metadata second: the source defines whether a script
+/// exists, and the metadata is only a cache of facts derived from it.
+///
+/// Adding the same normalized content again is a no-op. A different content under an
+/// existing name is an error unless `replace` is true.
+public fn add(root: String, file: String, replace: Boolean): AddOutcome {
+    let fileName = HostFiles.name(file);
+    let name = stemOf(fileName);
+    let nameProblem = validateName(name);
+    if (storeIsSome(nameProblem)) {
+        return AddOutcome.Rejected(problemText(nameProblem));
+    }
+    let read = readFile(file);
+    if (not storeIsSome(read.text)) {
+        return AddOutcome.AddFailed("cannot read " + file + ": " + read.problem);
+    }
+    let source = normalizeSource(read.text.getOrElse(""));
+    let analysis = analyzeSource(name, source);
+    if (not storeIsSome(analysis.script)) {
+        return AddOutcome.Rejected(
+            analysis.message
+                + " ("
+                + analysis.line.toString() + ":" + analysis.column.toString() + ")"
+        );
+    }
+    let script = analysis.script.getOrElse(emptyChecked());
+    let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
+    let hash = sourceHash(source);
+    let mut replaced = false;
+    if (DiskPath.from(entry.script).exists()) {
+        let existing = readFile(entry.script);
+        if (not storeIsSome(existing.text)) {
+            return AddOutcome.AddFailed("cannot read " + entry.script + ": " + existing.problem);
+        }
+        if (sourceHash(existing.text.getOrElse("")) == hash) {
+            return AddOutcome.Unchanged(name, hash);
+        }
+        if (not replace) {
+            return AddOutcome.Rejected(
+                "script " + name + " already exists with different content; use --replace"
+            );
+        }
+        replaced = true;
+    }
+    if (DiskPath.from(entry.meta).exists()) {
+        let existingMeta = readFile(entry.meta);
+        if (storeIsSome(existingMeta.text)) {
+            let decoded = decodeMeta(existingMeta.text.getOrElse(""), name);
+            if (metaIsNewer(decoded)) {
+                return AddOutcome.Rejected(
+                    "metadata for "
+                        + name
+                        + " uses newer format "
+                        + metaNewerFormat(decoded).toString() + "; it was not overwritten"
+                );
+            }
+        }
+    }
+    let directoryProblem = ensureDirectory(root);
+    if (storeIsSome(directoryProblem)) {
+        return AddOutcome.AddFailed(problemText(directoryProblem));
+    }
+    let sourceProblem = writeAtomic(root, name, "source", entry.script, source);
+    if (storeIsSome(sourceProblem)) {
+        return AddOutcome.AddFailed(problemText(sourceProblem));
+    }
+    let meta = storeMetadataOf(name, hash, script);
+    let metaProblem = writeMeta(root, name, entry.meta, meta);
+    if (storeIsSome(metaProblem)) {
+        return AddOutcome.AddFailed(problemText(metaProblem));
+    }
+    let reason = if (replaced) then Reason.HashMismatch() else Reason.Missing();
+    return AddOutcome.Added(name, hash, replaced, MetaState.Rebuilt(reason));
+}
+
+/// Builds the advisory metadata from a successful analysis.
+fn storeMetadataOf(name: String, hash: String, script: CheckedScript): Metadata {
+    let params = ArrayList<MetaParam>.empty();
+    for (let param in script.params) {
+        params.add(MetaParam.new(param.name, showKind(param.kind), Option.None()));
+    }
+    let hashValue = parseHash(hash).getOrElse(ContentHash.new(hashScheme(), ""));
+    return Metadata.new(
+        name,
+        hashValue,
+        analyzerVersion(),
+        script.description,
+        params,
+        declaredOf(script.footprint),
+        Option.None()
+    );
+}
+
+/// Converts the analyzer's effect summary into the per-kind metadata footprint.
+///
+/// The analyzer knows every path the script can name, but not which kind each path
+/// belongs to. A path is stored as `known` only when exactly one disk kind is present, so
+/// a path is never attributed to the wrong kind. With several disk kinds the paths are
+/// dropped and each present kind is `unknown`; the kinds themselves stay correct.
+fn declaredOf(footprint: Footprint): Declared {
+    let diskKinds =
+        diskKindCount(
+            footprint.impact.reads,
+            footprint.impact.writes,
+            footprint.impact.moves,
+            footprint.impact.deletes
+        );
+    let readers =
+        kindOf(footprint.impact.reads, diskKinds, footprint.paths, footprint.unknown);
+    let writers =
+        kindOf(footprint.impact.writes, diskKinds, footprint.paths, footprint.unknown);
+    let movers =
+        kindOf(footprint.impact.moves, diskKinds, footprint.paths, footprint.unknown);
+    let deleters =
+        kindOf(footprint.impact.deletes, diskKinds, footprint.paths, footprint.unknown);
+    let timers =
+        if (footprint.impact.usesTime) then KindFootprint.new(
+            EffectState.Known(),
+            ArrayList<String>.empty()
+        ) else KindFootprint.new(EffectState.Absent(), ArrayList<String>.empty());
+    return Declared.new(readers, writers, movers, deleters, timers);
+}
+
+fn diskKindCount(reads: Boolean, writes: Boolean, moves: Boolean, deletes: Boolean): Int {
+    let mut count = 0;
+    if (reads) count = count + 1;
+    if (writes) count = count + 1;
+    if (moves) count = count + 1;
+    if (deletes) count = count + 1;
+    return count;
+}
+
+fn kindOf(
+    present: Boolean,
+    diskKinds: Int,
+    paths: ArrayList<String>,
+    unknown: Boolean
+): KindFootprint {
+    if (not present) {
+        return KindFootprint.new(EffectState.Absent(), ArrayList<String>.empty());
+    }
+    if (diskKinds == 1 and not unknown and paths.size > 0) {
+        return KindFootprint.new(EffectState.Known(), paths);
+    }
+    return KindFootprint.new(EffectState.Unknown(), ArrayList<String>.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Load, list, and show
+// ---------------------------------------------------------------------------
+/// Reads one registered script and the state of its metadata. Never writes.
+public fn load(root: String, name: String): LoadOutcome {
+    let entryOption = entryOf(root, name);
+    if (not storeIsSome(entryOption)) return LoadOutcome.NoSuchScript(name);
+    let entry = entryOption.getOrElse(Entry.new(name, "", ""));
+    if (not DiskPath.from(entry.script).exists()) return LoadOutcome.NoSuchScript(name);
+    let read = readFile(entry.script);
+    if (not storeIsSome(read.text)) {
+        return LoadOutcome.LoadFailed(name, read.problem);
+    }
+    let source = read.text.getOrElse("");
+    let inspection = inspect(entry, source);
+    return LoadOutcome.Loaded(name, source, inspection.state, inspection.meta);
+}
+
+/// Lists every valid `*.juno` directly under `root`, sorted by name. Never writes.
+///
+/// Files whose stem is not a valid name are skipped, so one stray file cannot stop the
+/// list. Metadata without a source is not listed: the source defines existence.
+public fn list(root: String): ListOutcome {
+    let entries = ArrayList<Listed>.empty();
+    let problems = ArrayList<String>.empty();
+    let listing = listDirectory(root);
+    if (listing.problem.length() > 0) problems.add(listing.problem);
+    for (let path in listing.paths) {
+        let fileName = HostFiles.name(path.toString());
+        if (not fileName.endsWith(".juno")) continue;
+        let name = stemOf(fileName);
+        let nameProblem = validateName(name);
+        if (storeIsSome(nameProblem)) {
+            problems.add("skipped " + fileName + ": " + problemText(nameProblem));
+            continue;
+        }
+        let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
+        let read = readFile(entry.script);
+        if (not storeIsSome(read.text)) {
+            entries.add(
+                Listed.new(
+                    name,
+                    "",
+                    0,
+                    MetaState.Stale(Reason.Unreadable(read.problem)),
+                    Option.None()
+                )
+            );
+            continue;
+        }
+        let source = read.text.getOrElse("");
+        let inspection = inspect(entry, source);
+        let description = describe(source, inspection.meta);
+        entries.add(
+            Listed.new(name, description, lineCount(source), inspection.state, inspection.meta)
+        );
+    }
+    sortListed(entries);
+    return ListOutcome.new(entries, problems);
+}
+
+/// Shows one script: its source, metadata state, description, and line count. Never
+/// writes, and works on a script that no longer analyzes.
+public fn show(root: String, name: String): ShowOutcome {
+    let loaded = load(root, name);
+    return match (loaded) {
+        case LoadOutcome.Loaded(found, source, state, meta) -> ShowOutcome.Shown(
+            found,
+            source,
+            state,
+            meta,
+            describe(source, meta),
+            lineCount(source)
+        );
+        case LoadOutcome.NoSuchScript(missing) -> ShowOutcome.NoSuchScript(missing);
+        case LoadOutcome.LoadFailed(failedName, problem) -> ShowOutcome.ShowFailed(
+            failedName,
+            problem
+        );
+    };
+}
+
+/// The description from the source header, falling back to the cached metadata when the
+/// source does not parse. The header always wins.
+fn describe(source: String, meta: Option<Metadata>): String {
+    let header = headerDescription(source);
+    if (storeIsSome(header)) return header.getOrElse("");
+    return match (meta) {
+        case Option.Some(metadata) -> metadata.description;
+        case Option.None() -> "";
+    };
+}
+
+fn headerDescription(source: String): Option<String> {
+    let scanned = scan(source);
+    if (storeIsSome(scanned.error)) return Option<String>.None();
+    let parsed = parse(scanned.tokens);
+    if (storeIsSome(parsed.error)) return Option<String>.None();
+    return match (parsed.script) {
+        case Option.Some(script) -> Option.Some(script.description);
+        case Option.None() -> Option<String>.None();
+    };
+}
+
+fn sortListed(entries: &ArrayList<Listed>): Unit =
+    entries.sortBy((left, right) -> left.name.compareTo(right.name));
+
+// ---------------------------------------------------------------------------
+// Remove
+// ---------------------------------------------------------------------------
+/// Moves a script's source and metadata into the catalog's `.removed` folder.
+///
+/// The source is moved first. Nothing is deleted, and an existing removed file is never
+/// overwritten: a colliding name gets the next available numeric suffix.
+public fn remove(root: String, name: String): RemoveOutcome =
+    removeAt(root, name, System.currentTimeMillis().toInt().getOrElse(0));
+
+/// Removes `name` using `stamp` as the first suffix. A caller that needs a deterministic
+/// destination, such as a test, uses this form.
+public fn removeAt(root: String, name: String, stamp: Int): RemoveOutcome {
+    let nameProblem = validateName(name);
+    if (storeIsSome(nameProblem)) return RemoveOutcome.RemoveFailed(name, problemText(nameProblem));
+    let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
+    if (not DiskPath.from(entry.script).exists()) return RemoveOutcome.NoSuchScript(name);
+    let directoryProblem = ensureDirectory(removedDirectory(root));
+    if (storeIsSome(directoryProblem)) {
+        return RemoveOutcome.RemoveFailed(name, problemText(directoryProblem));
+    }
+    let suffix = uniqueSuffix(root, name, stamp);
+    let source = removedSource(root, name, suffix);
+    let meta = removedMeta(root, name, suffix);
+    let sourceProblem = moveFile(entry.script, source);
+    if (storeIsSome(sourceProblem)) {
+        return RemoveOutcome.RemoveFailed(name, problemText(sourceProblem));
+    }
+    let mut movedMeta: Option<String> = Option.None();
+    if (DiskPath.from(entry.meta).exists()) {
+        let metaProblem = moveFile(entry.meta, meta);
+        if (storeIsSome(metaProblem)) {
+            return RemoveOutcome.RemoveFailed(
+                name,
+                "the source was moved but the metadata was not: " + problemText(metaProblem)
+            );
+        }
+        movedMeta = Option.Some(meta);
+    }
+    return RemoveOutcome.Removed(name, source, movedMeta);
+}
+
+fn uniqueSuffix(root: String, name: String, stamp: Int): Int {
+    let mut suffix = stamp;
+    while (
+        DiskPath.from(removedSource(root, name, suffix)).exists()
+            or DiskPath.from(removedMeta(root, name, suffix)).exists()
+    ) {
+        suffix = suffix + 1;
+    }
+    return suffix;
+}
+
+fn removedDirectory(root: String): String =
+    DiskPath.from(root).resolve(".removed").toString();
+
+fn removedSource(root: String, name: String, suffix: Int): String =
+    DiskPath.from(removedDirectory(root)).resolve(name + "-" + suffix.toString() + ".juno").toString(
+    );
+
+fn removedMeta(root: String, name: String, suffix: Int): String =
+    DiskPath.from(removedDirectory(root)).resolve(name + "-" + suffix.toString() + ".meta").toString(
+    );
+
+// ---------------------------------------------------------------------------
+// Verify
+// ---------------------------------------------------------------------------
+/// Checks every registered script and every metadata file. Never writes.
+///
+/// A missing or stale metadata file is a finding, not a repair. A newer format is a
+/// finding and is left alone. A script is analyzed so its source is known to check, even
+/// though `verify` does not rewrite the cached facts.
+public fn verify(root: String): ArrayList<Finding> {
+    let findings = ArrayList<Finding>.empty();
+    let listing = listDirectory(root);
+    if (listing.problem.length() > 0) findings.add(Finding.CatalogUnreadable(listing.problem));
+    let sources = ArrayList<String>.empty();
+    let metas = ArrayList<String>.empty();
+    for (let path in listing.paths) {
+        let fileName = HostFiles.name(path.toString());
+        if (fileName.endsWith(".juno")) {
+            let name = stemOf(fileName);
+            let nameProblem = validateName(name);
+            if (storeIsSome(nameProblem)) {
+                findings.add(Finding.InvalidFileName(fileName));
+            } else {
+                sources.add(name);
+            }
+        } else if (fileName.endsWith(".meta")) {
+            let name = stemOf(fileName);
+            let nameProblem = validateName(name);
+            if (storeIsSome(nameProblem)) {
+                findings.add(Finding.InvalidFileName(fileName));
+            } else {
+                metas.add(name);
+            }
+        }
+    }
+    sources.sort();
+    metas.sort();
+    for (let name in sources) {
+        verifySource(root, name, findings);
+    }
+    for (let name in metas) {
+        if (not contains(sources, name)) {
+            findings.add(Finding.OrphanMeta(name));
+        }
+    }
+    return findings;
+}
+
+fn verifySource(root: String, name: String, findings: &ArrayList<Finding>): Unit {
+    let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
+    let read = readFile(entry.script);
+    if (not storeIsSome(read.text)) {
+        findings.add(Finding.SourceUnreadable(name, read.problem));
+        return;
+    }
+    let source = read.text.getOrElse("");
+    let inspection = inspect(entry, source);
+    addStateFinding(name, inspection.state, findings);
+    let analysis = analyzeSource(name, normalizeSource(source));
+    if (not storeIsSome(analysis.script)) {
+        findings.add(Finding.AnalysisFailed(name, analysis.message, analysis.line, analysis.column));
+    }
+}
+
+fn addStateFinding(name: String, state: MetaState, findings: &ArrayList<Finding>): Unit {
+    match (state) {
+        case MetaState.Fresh() ->();
+        case MetaState.Rebuilt(reason) -> addReasonFinding(name, reason, findings);
+        case MetaState.Stale(reason) -> addReasonFinding(name, reason, findings);
+        case MetaState.FromNewerFormat(format) -> findings.add(Finding.NewerMeta(name, format));
+    };
+}
+
+fn addReasonFinding(name: String, reason: Reason, findings: &ArrayList<Finding>): Unit {
+    match (reason) {
+        case Reason.Missing() -> findings.add(Finding.MissingMeta(name));
+        case Reason.Malformed(problem) -> findings.add(Finding.MalformedMeta(name, problem));
+        case Reason.HashMismatch() -> findings.add(Finding.HashMismatch(name));
+        case Reason.AnalyzerChanged(stored, current) -> findings.add(
+            Finding.OldAnalyzer(name, stored, current)
+        );
+        case Reason.Unreadable(problem) -> findings.add(Finding.SourceUnreadable(name, problem));
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Refresh
+// ---------------------------------------------------------------------------
+/// Rebuilds metadata from the current source and deletes orphan metadata. This is the
+/// only catalog operation that blesses hand-edited files.
+///
+/// A successful analysis always rewrites the metadata. A source whose normalization
+/// changed is rewritten first. A failed analysis writes nothing, so the prior metadata
+/// stays byte-identical. A run record survives when the content hash did not change; a
+/// changed hash drops it. Metadata from a newer format is never overwritten.
+public fn refresh(root: String): RefreshOutcome {
+    let rewritten = ArrayList<String>.empty();
+    let deleted = ArrayList<String>.empty();
+    let findings = ArrayList<Finding>.empty();
+    let listing = listDirectory(root);
+    if (listing.problem.length() > 0) findings.add(Finding.CatalogUnreadable(listing.problem));
+    let sources = ArrayList<String>.empty();
+    let metas = ArrayList<String>.empty();
+    for (let path in listing.paths) {
+        let fileName = HostFiles.name(path.toString());
+        if (fileName.endsWith(".juno")) {
+            let name = stemOf(fileName);
+            let nameProblem = validateName(name);
+            if (storeIsSome(nameProblem)) {
+                findings.add(Finding.InvalidFileName(fileName));
+            } else {
+                sources.add(name);
+            }
+        } else if (fileName.endsWith(".meta")) {
+            let name = stemOf(fileName);
+            let nameProblem = validateName(name);
+            if (storeIsSome(nameProblem)) {
+                findings.add(Finding.InvalidFileName(fileName));
+            } else {
+                metas.add(name);
+            }
+        }
+    }
+    sources.sort();
+    metas.sort();
+    for (let name in sources) {
+        refreshSource(root, name, rewritten, findings);
+    }
+    for (let name in metas) {
+        if (not contains(sources, name)) {
+            let path = entryOf(root, name).getOrElse(Entry.new(name, "", "")).meta;
+            let problem = deleteFile(path);
+            if (storeIsSome(problem)) {
+                findings.add(Finding.SourceUnreadable(name, problemText(problem)));
+            } else {
+                deleted.add(name);
+            }
+        }
+    }
+    return RefreshOutcome.new(rewritten, deleted, findings);
+}
+
+fn refreshSource(
+    root: String,
+    name: String,
+    rewritten: &ArrayList<String>,
+    findings: &ArrayList<Finding>
+): Unit {
+    let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
+    let read = readFile(entry.script);
+    if (not storeIsSome(read.text)) {
+        findings.add(Finding.SourceUnreadable(name, read.problem));
+        return;
+    }
+    let raw = read.text.getOrElse("");
+    let source = normalizeSource(raw);
+    let analysis = analyzeSource(name, source);
+    if (not storeIsSome(analysis.script)) {
+        findings.add(Finding.AnalysisFailed(name, analysis.message, analysis.line, analysis.column));
+        return;
+    }
+    let script = analysis.script.getOrElse(emptyChecked());
+    let previous = inspect(entry, source);
+    if (stateIsNewer(previous.state)) {
+        findings.add(Finding.NewerMeta(name, stateNewerFormat(previous.state)));
+        return;
+    }
+    let unreadableProblem = stateUnreadable(previous.state);
+    if (storeIsSome(unreadableProblem)) {
+        findings.add(Finding.SourceUnreadable(name, problemText(unreadableProblem)));
+        return;
+    }
+    let keepRun = readableRun(previous.meta, source);
+    let hash = sourceHash(source);
+    let meta = storeWithRun(storeMetadataOf(name, hash, script), keepRun);
+    if (raw != source) {
+        let sourceProblem = writeAtomic(root, name, "source", entry.script, source);
+        if (storeIsSome(sourceProblem)) {
+            findings.add(Finding.SourceUnreadable(name, problemText(sourceProblem)));
+            return;
+        }
+    }
+    let metaProblem = writeMeta(root, name, entry.meta, meta);
+    if (storeIsSome(metaProblem)) {
+        findings.add(Finding.SourceUnreadable(name, problemText(metaProblem)));
+        return;
+    }
+    rewritten.add(name);
+}
+
+/// The prior run record, but only when the prior hash still matches the current source.
+fn readableRun(meta: Option<Metadata>, source: String): Option<LastRun> =
+    match (meta) {
+        case Option.Some(metadata) -> if (matchesSource(metadata.hash, source)) then metadata.lastRun else Option<LastRun>.None(
+        );
+        case Option.None() -> Option<LastRun>.None();
+    };
+
+fn storeWithRun(meta: Metadata, run: Option<LastRun>): Metadata =
+    Metadata.new(
+        meta.name,
+        meta.hash,
+        meta.analyzer,
+        meta.description,
+        meta.params,
+        meta.declared,
+        run
+    );
+
+// ---------------------------------------------------------------------------
+// Inspection
+// ---------------------------------------------------------------------------
+fn inspect(entry: Entry, source: String): Inspection {
+    if (not DiskPath.from(entry.meta).exists()) {
+        return Inspection.new(MetaState.Stale(Reason.Missing()), Option.None());
+    }
+    let read = readFile(entry.meta);
+    if (not storeIsSome(read.text)) {
+        return Inspection.new(MetaState.Stale(Reason.Unreadable(read.problem)), Option.None());
+    }
+    return match (decodeMeta(read.text.getOrElse(""), entry.name)) {
+        case MetaOutcome.Malformed(problem) -> Inspection.new(
+            MetaState.Stale(Reason.Malformed(problem)),
+            Option.None()
+        );
+        case MetaOutcome.NewerFormat(format) -> Inspection.new(
+            MetaState.FromNewerFormat(format),
+            Option.None()
+        );
+        case MetaOutcome.Readable(meta) -> if (not matchesSource(meta.hash, source)) then Inspection.new(
+            MetaState.Stale(Reason.HashMismatch()),
+            Option.None()
+        ) else if (meta.analyzer != analyzerVersion()) then Inspection.new(
+            MetaState.Stale(Reason.AnalyzerChanged(meta.analyzer, analyzerVersion())),
+            Option.Some(meta)
+        ) else Inspection.new(MetaState.Fresh(), Option.Some(meta));
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Analysis
+// ---------------------------------------------------------------------------
+fn analyzeSource(name: String, source: String): Analysis {
+    let scanned = scan(source);
+    if (storeIsSome(scanned.error)) {
+        let problem =
+            scanned.error.getOrElse(scan.ScanError.new("the source did not scan", 1, 1));
+        return badAnalysis(problem.message, problem.line, problem.column);
+    }
+    let parsed = parse(scanned.tokens);
+    if (storeIsSome(parsed.error)) {
+        let problem =
+            parsed.error.getOrElse(parse.ParseError.new("the script did not parse", 1, 1));
+        return badAnalysis(problem.message, problem.line, problem.column);
+    }
+    if (not storeIsSome(parsed.script)) {
+        return badAnalysis("the script did not parse", 1, 1);
+    }
+    let script = parsed.script.getOrElse(emptyScript());
+    if (script.name != name) {
+        return badAnalysis("script name "
+            + script.name + " does not match file name " + name, 1, 1);
+    }
+    let outcome = analyze(script);
+    if (storeIsSome(outcome.error)) {
+        let problem =
+            outcome.error.getOrElse(analyze.AnalyzeError.new("the script did not check", 1, 1));
+        return badAnalysis(problem.message, problem.line, problem.column);
+    }
+    return Analysis.new(outcome.script, "", 0, 0);
+}
+
+fn badAnalysis(message: String, line: Int, column: Int): Analysis =
+    Analysis.new(Option.None(), message, line, column);
+
+fn metaIsNewer(outcome: MetaOutcome): Boolean =
+    match (outcome) {
+        case MetaOutcome.NewerFormat(_) -> true;
+        case _ -> false;
+    };
+
+fn metaNewerFormat(outcome: MetaOutcome): Int =
+    match (outcome) {
+        case MetaOutcome.NewerFormat(format) -> format;
+        case _ -> 0;
+    };
+
+fn stateIsNewer(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.FromNewerFormat(_) -> true;
+        case _ -> false;
+    };
+
+fn stateNewerFormat(state: MetaState): Int =
+    match (state) {
+        case MetaState.FromNewerFormat(format) -> format;
+        case _ -> 0;
+    };
+
+fn stateUnreadable(state: MetaState): Option<String> =
+    match (state) {
+        case MetaState.Stale(reason) -> reasonUnreadable(reason);
+        case _ -> Option<String>.None();
+    };
+
+fn reasonUnreadable(reason: Reason): Option<String> =
+    match (reason) {
+        case Reason.Unreadable(problem) -> Option.Some(problem);
+        case _ -> Option<String>.None();
+    };
+
+fn emptyScript(): Script {
+    let params = ArrayList<ParamDecl>.empty();
+    let defs = ArrayList<DefDecl>.empty();
+    return Script.new("", "", params, defs, Node.new(Expr.UnitValue(), 1, 1));
+}
+
+fn emptyChecked(): CheckedScript {
+    let params = ArrayList<CheckedParam>.empty();
+    let defs = ArrayList<CheckedDef>.empty();
+    return CheckedScript.new(
+        "",
+        "",
+        params,
+        defs,
+        ValueType.UnitType(),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(1, 1)),
+        emptyFootprint()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Files and text
+// ---------------------------------------------------------------------------
+fn readFile(path: String): ReadResult =
+    handle (readUnit(path)) with {
+        case IoFailure.cause(cause) -> ReadResult.new(Option.None(), HostFiles.describe(cause));
+    };
+
+fn readUnit(path: String): ReadResult performs IoFailure {
+    return ReadResult.new(Option.Some(readText(DiskPath.from(path))), "");
+}
+
+fn writeFile(path: String, text: String): Option<String> =
+    handle (writeUnit(path, text)) with {
+        case IoFailure.cause(cause) -> Option.Some(HostFiles.describe(cause));
+        case DisposeFailure -> Option.Some("the file could not be released");
+    };
+
+fn writeUnit(path: String, text: String): Option<String> performs IoFailure, DisposeFailure {
+    writeText(DiskPath.from(path), text);
+    return Option.None();
+}
+
+fn moveFile(from: String, to: String): Option<String> =
+    handle (moveUnit(from, to)) with {
+        case IoFailure.cause(cause) -> Option.Some(HostFiles.describe(cause));
+    };
+
+fn moveUnit(from: String, to: String): Option<String> performs IoFailure {
+    HostFiles.moveReplace(from, to);
+    return Option.None();
+}
+
+fn deleteFile(path: String): Option<String> =
+    handle (deleteUnit(path)) with {
+        case IoFailure.cause(cause) -> Option.Some(HostFiles.describe(cause));
+    };
+
+fn deleteUnit(path: String): Option<String> performs IoFailure {
+    DiskPath.from(path).deleteIfExists();
+    return Option.None();
+}
+
+fn ensureDirectory(path: String): Option<String> =
+    handle (ensureUnit(path)) with {
+        case IoFailure.cause(cause) -> Option.Some(HostFiles.describe(cause));
+    };
+
+fn ensureUnit(path: String): Option<String> performs IoFailure {
+    DiskPath.from(path).createDirectories();
+    return Option.None();
+}
+
+/// Writes through a file beside the catalog entry, then moves it into place. A failed
+/// write leaves the old file alone; a leftover `.tmp-*` file is ignored by every scan and
+/// is overwritten by the next write of the same kind.
+fn writeAtomic(
+    root: String,
+    name: String,
+    kind: String,
+    target: String,
+    text: String
+): Option<String> {
+    let temp = DiskPath.from(root).resolve(".tmp-" + name + "-" + kind).toString();
+    let written = writeFile(temp, text);
+    if (storeIsSome(written)) return written;
+    let moved = moveFile(temp, target);
+    if (storeIsSome(moved)) {
+        deleteFile(temp);
+        return moved;
+    }
+    return Option.None();
+}
+
+fn writeMeta(root: String, name: String, target: String, meta: Metadata): Option<String> =
+    writeAtomic(root, name, "meta", target, encodeMeta(meta));
+
+fn listDirectory(path: String): Listing {
+    if (not DiskPath.from(path).isDirectory()) {
+        return Listing.new(ArrayList<DiskPath>.empty(), "");
+    }
+    return handle (listUnit(path)) with {
+        case IoFailure.cause(cause) -> Listing.new(
+            ArrayList<DiskPath>.empty(),
+            HostFiles.describe(cause)
+        );
+    };
+}
+
+fn listUnit(path: String): Listing performs IoFailure {
+    let items = DiskPath.from(path).list();
+    let paths = ArrayList<DiskPath>.empty();
+    for (let item in items) paths.add(item);
+    return Listing.new(paths, "");
+}
+
+fn contains(values: ArrayList<String>, value: String): Boolean {
+    for (let item in values) if (item == value) return true;
+    return false;
+}
+
+fn stemOf(fileName: String): String {
+    let dot = fileName.lastIndexOf(".");
+    if (dot <= 0) return fileName;
+    return fileName.substring(0, dot).getOrElse(fileName);
+}
+
+fn storeIsSome<T>(value: Option<T>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn problemText(problem: Option<String>): String =
+    match (problem) {
+        case Option.Some(text) -> text;
+        case Option.None() -> "";
+    };

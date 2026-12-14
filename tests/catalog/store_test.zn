@@ -1,0 +1,669 @@
+package catalog;
+
+import analyze.analyzerVersion;
+
+import java.lang.System;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+// ---------------------------------------------------------------------------
+// Add
+// ---------------------------------------------------------------------------
+@ Test public fn addsTheSourceAndTheMetadata(): Unit performs TestFailure {
+    let base = stBase("add");
+    let root = stRoot(base);
+    let file = stInput(base, "hello", stScript("hello", "Say hello"));
+    let outcome = add(root, file, false);
+    assertTrue(stIsAdded(outcome), "the script was added: " + stAddText(outcome));
+    assertTrue(DiskPath.from(root).resolve("hello.juno").exists(), "the source exists");
+    let metaPath = DiskPath.from(root).resolve("hello.meta").toString();
+    assertTrue(DiskPath.from(metaPath).exists(), "the metadata exists");
+    let loaded = load(root, "hello");
+    assertTrue(stIsLoaded(loaded), "the script loads");
+    assertTrue(stIsFresh(stLoadedState(loaded)), "the metadata is fresh");
+    assertEquals("Say hello", stShownDescription(show(root, "hello")));
+    let decoded = stReadMeta(metaPath, "hello");
+    assertEquals("hello", decoded.name);
+    assertEquals(analyzerVersion(), decoded.analyzer);
+    assertEquals(sourceHash(stScript("hello", "Say hello")), renderHash(decoded.hash));
+    assertEquals(0, decoded.params.size);
+    stClean(base);
+}
+
+@ Test public fn rejectsABadNameWithoutWriting(): Unit performs TestFailure {
+    let base = stBase("bad-name");
+    let root = stRoot(base);
+    let file = stInput(base, "Bad-Name", stScript("Bad-Name", "No"));
+    let before = snapshot(root);
+    let outcome = add(root, file, false);
+    assertTrue(stIsRejected(outcome), "a bad name is rejected");
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+@ Test public fn rejectsAFailedAnalysisWithoutWriting(): Unit performs TestFailure {
+    let base = stBase("bad-analysis");
+    let root = stRoot(base);
+    let file = stInput(base, "broken", "script broken \"Broken\"\n\n1 + true\n");
+    let before = snapshot(root);
+    let outcome = add(root, file, false);
+    assertTrue(stIsRejected(outcome), "a script that does not check is rejected");
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+@ Test public fn addingTheSameContentIsANoOp(): Unit performs TestFailure {
+    let base = stBase("same");
+    let root = stRoot(base);
+    let file = stInput(base, "hello", stScript("hello", "Say hello"));
+    assertTrue(stIsAdded(add(root, file, false)), "the first add works");
+    let before = snapshot(root);
+    let again = add(root, file, false);
+    assertTrue(stIsUnchanged(again), "the second add is a no-op");
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+@ Test public fn aDifferentContentNeedsReplace(): Unit performs TestFailure {
+    let base = stBase("replace");
+    let root = stRoot(base);
+    let file = stInput(base, "hello", stScript("hello", "First"));
+    assertTrue(stIsAdded(add(root, file, false)), "the first add works");
+    stWrite(file, stScript("hello", "Second"));
+    let before = snapshot(root);
+    let refused = add(root, file, false);
+    assertTrue(stIsRejected(refused), "a different content is refused without --replace");
+    assertEquals(before, snapshot(root));
+    let replaced = add(root, file, true);
+    assertTrue(stIsAdded(replaced), "the replace succeeds: " + stAddText(replaced));
+    assertTrue(stAddedReplaced(replaced), "the outcome says it replaced");
+    assertEquals("Second", stShownDescription(show(root, "hello")));
+    stClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Read-only commands
+// ---------------------------------------------------------------------------
+@ Test public fn loadListShowAndVerifyNeverWrite(): Unit performs TestFailure {
+    let base = stBase("read-only");
+    let root = stRoot(base);
+    stAdd(base, root, "alpha", "Alpha");
+    stAdd(base, root, "zeta", "Zeta");
+    let before = snapshot(root);
+    let loaded = load(root, "alpha");
+    assertTrue(stIsLoaded(loaded), "load reads the script");
+    let listed = list(root);
+    assertEquals(2, listed.entries.size);
+    assertTrue(stIsShown(show(root, "zeta")), "show reads the script");
+    let findings = verify(root);
+    assertEquals(0, findings.size);
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+@ Test public fn listSortsNamesAndSkipsWhatItCannotUse(): Unit performs TestFailure {
+    let base = stBase("list");
+    let root = stRoot(base);
+    stAdd(base, root, "zeta", "Zeta");
+    stAdd(base, root, "alpha", "Alpha");
+    stEnsure(root);
+    stWrite(DiskPath.from(root).resolve("Bad.juno").toString(), stScript("Bad", "Bad"));
+    stWrite(DiskPath.from(root).resolve("notes.txt").toString(), "not a script");
+    stWrite(DiskPath.from(root).resolve("orphan.meta").toString(), stMinimalMeta("orphan"));
+    stEnsure(DiskPath.from(root).resolve(".removed").toString());
+    stWrite(
+        DiskPath.from(root).resolve(".removed").resolve("ghost.juno").toString(),
+        stScript("ghost", "Ghost")
+    );
+    let listed = list(root);
+    assertEquals(2, listed.entries.size);
+    assertEquals("alpha", listed.entries.at(0).getOrElse(stListed()).name);
+    assertEquals("zeta", listed.entries.at(1).getOrElse(stListed()).name);
+    assertTrue(listed.problems.size > 0, "the bad file name is reported");
+    stClean(base);
+}
+
+@ Test public fn loadReportsEveryMetadataState(): Unit performs TestFailure {
+    let base = stBase("states");
+    let root = stRoot(base);
+    stEnsure(root);
+    stWrite(DiskPath.from(root).resolve("loose.juno").toString(), stScript("loose", "Loose"));
+    assertTrue(
+        stIsMissingState(stLoadedState(load(root, "loose"))),
+        "source without meta is stale for missing meta"
+    );
+    stWrite(DiskPath.from(root).resolve("broken.meta").toString(), "not a meta");
+    stWrite(DiskPath.from(root).resolve("broken.juno").toString(), stScript("broken", "Broken"));
+    assertTrue(stIsMalformedState(stLoadedState(load(root, "broken"))), "a malformed meta is stale");
+    stWrite(DiskPath.from(root).resolve("future.juno").toString(), stScript("future", "Future"));
+    stWrite(DiskPath.from(root).resolve("future.meta").toString(), "format: 99\n");
+    assertTrue(
+        stIsNewerState(stLoadedState(load(root, "future")), 99),
+        "a newer format is reported"
+    );
+    stAdd(base, root, "changed", "Before");
+    stWrite(DiskPath.from(root).resolve("changed.juno").toString(), stScript("changed", "After"));
+    assertTrue(
+        stIsHashMismatchState(stLoadedState(load(root, "changed"))),
+        "an edited source makes the metadata stale"
+    );
+    stAdd(base, root, "old", "Old");
+    let metaPath = DiskPath.from(root).resolve("old.meta").toString();
+    let old = stReadMeta(metaPath, "old");
+    stWriteMeta(metaPath, stMetaWith(old, 0, old.lastRun));
+    assertTrue(
+        stIsAnalyzerOldState(stLoadedState(load(root, "old")), 0, analyzerVersion()),
+        "an old analyzer version is reported"
+    );
+    stClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Remove
+// ---------------------------------------------------------------------------
+@ Test public fn removeMovesBothFilesAndAddsASuffixOnCollision(): Unit performs TestFailure {
+    let base = stBase("remove");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let first = removeAt(root, "hello", 7);
+    assertTrue(stIsRemoved(first), "the first remove works");
+    assertFalse(DiskPath.from(root).resolve("hello.juno").exists(), "the source left the root");
+    assertFalse(DiskPath.from(root).resolve("hello.meta").exists(), "the meta left the root");
+    assertTrue(
+        DiskPath.from(root).resolve(".removed").resolve("hello-7.juno").exists(),
+        "the source keeps a suffix"
+    );
+    assertTrue(
+        DiskPath.from(root).resolve(".removed").resolve("hello-7.meta").exists(),
+        "the meta keeps the same suffix"
+    );
+    stAdd(base, root, "hello", "Hello again");
+    let second = removeAt(root, "hello", 7);
+    assertTrue(stIsRemoved(second), "the second remove works");
+    assertTrue(
+        DiskPath.from(root).resolve(".removed").resolve("hello-8.juno").exists(),
+        "a collision gets the next suffix"
+    );
+    assertTrue(
+        DiskPath.from(root).resolve(".removed").resolve("hello-7.juno").exists(),
+        "the earlier removed file is untouched"
+    );
+    assertTrue(stIsNoScript(remove(root, "hello")), "a missing name reports nothing to remove");
+    stClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Verify
+// ---------------------------------------------------------------------------
+@ Test public fn verifyReportsFindingsWithoutWriting(): Unit performs TestFailure {
+    let base = stBase("verify");
+    let root = stRoot(base);
+    stAdd(base, root, "fresh", "Fresh");
+    stEnsure(root);
+    stWrite(DiskPath.from(root).resolve("loose.juno").toString(), stScript("loose", "Loose"));
+    stWrite(DiskPath.from(root).resolve("orphan.meta").toString(), stMinimalMeta("orphan"));
+    stWrite(DiskPath.from(root).resolve("broken.juno").toString(), stScript("broken", "Broken"));
+    stWrite(DiskPath.from(root).resolve("broken.meta").toString(), "not a meta");
+    stWrite(DiskPath.from(root).resolve("future.juno").toString(), stScript("future", "Future"));
+    stWrite(DiskPath.from(root).resolve("future.meta").toString(), "format: 99\n");
+    stAdd(base, root, "changed", "Before");
+    stWrite(DiskPath.from(root).resolve("changed.juno").toString(), stScript("changed", "After"));
+    stAdd(base, root, "old", "Old");
+    let oldPath = DiskPath.from(root).resolve("old.meta").toString();
+    let old = stReadMeta(oldPath, "old");
+    stWriteMeta(oldPath, stMetaWith(old, 0, old.lastRun));
+    stWrite(DiskPath.from(root).resolve("bad.juno").toString(), "script bad \"Bad\"\n\n1 + true\n");
+    stWrite(DiskPath.from(root).resolve("Bad Name.juno").toString(), "anything");
+    let before = snapshot(root);
+    let findings = verify(root);
+    assertTrue(stHasFinding(findings, "missing meta", "loose"), "source without meta");
+    assertTrue(stHasFinding(findings, "orphan meta", "orphan"), "meta without source");
+    assertTrue(stHasFinding(findings, "malformed meta", "broken"), "malformed meta");
+    assertTrue(stHasFinding(findings, "newer meta", "future"), "newer format");
+    assertTrue(stHasFinding(findings, "hash mismatch", "changed"), "edited source");
+    assertTrue(stHasFinding(findings, "old analyzer", "old"), "old analyzer version");
+    assertTrue(stHasFinding(findings, "analysis failed", "bad"), "a script that does not check");
+    assertTrue(stHasFinding(findings, "invalid file name", "Bad Name.juno"), "a stray file");
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Refresh
+// ---------------------------------------------------------------------------
+@ Test public fn refreshRebuildsMetadataAndKeepsARunWhenOnlyTheAnalyzerChanged(): Unit
+    performs TestFailure {
+    let base = stBase("refresh-run");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let metaPath = DiskPath.from(root).resolve("hello.meta").toString();
+    let original = stReadMeta(metaPath, "hello");
+    let run = LastRun.new(true, false, false, false, false, 1, 1, 5, RunStatus.Ok());
+    stWriteMeta(metaPath, stMetaWith(original, 0, Option.Some(run)));
+    let outcome = refresh(root);
+    assertTrue(stRefreshed(outcome, "hello"), "the entry was refreshed");
+    let rebuilt = stReadMeta(metaPath, "hello");
+    assertEquals(analyzerVersion(), rebuilt.analyzer);
+    assertTrue(stHasRun(rebuilt, 5), "the run survives an analyzer-only change");
+    stWrite(DiskPath.from(root).resolve("hello.juno").toString(), stScript("hello", "Changed"));
+    let second = refresh(root);
+    assertTrue(stRefreshed(second, "hello"), "the edited source was refreshed");
+    let after = stReadMeta(metaPath, "hello");
+    assertEquals("Changed", after.description);
+    assertFalse(stHasRun(after, 5), "a hash change drops the run");
+    stClean(base);
+}
+
+@ Test public fn refreshRewritesASourceThatNormalizationChanged(): Unit performs TestFailure {
+    let base = stBase("refresh-normalize");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let sourcePath = DiskPath.from(root).resolve("hello.juno").toString();
+    stWrite(sourcePath, "\u{FEFF}" + stScript("hello", "Hello").replace("\n", "\r\n"));
+    let outcome = refresh(root);
+    assertTrue(stRefreshed(outcome, "hello"), "the entry was refreshed");
+    assertEquals(stScript("hello", "Hello"), stRead(sourcePath));
+    stClean(base);
+}
+
+@ Test public fn aFailedRefreshLeavesTheMetadataByteIdentical(): Unit performs TestFailure {
+    let base = stBase("refresh-fail");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let metaPath = DiskPath.from(root).resolve("hello.meta").toString();
+    let sourcePath = DiskPath.from(root).resolve("hello.juno").toString();
+    let original = stReadMeta(metaPath, "hello");
+    let run =
+        LastRun.new(false, false, false, false, false, 0, 0, 9, RunStatus.Error());
+    stWriteMeta(metaPath, stMetaWith(original, 0, Option.Some(run)));
+    let metaBefore = stRead(metaPath);
+    let broken = "script hello \"Broken\"\n\n1 + true\n";
+    stWrite(sourcePath, broken);
+    let outcome = refresh(root);
+    assertFalse(stRefreshed(outcome, "hello"), "the entry was not refreshed");
+    assertTrue(
+        stHasFindingFrom(outcome.findings, "analysis failed", "hello"),
+        "the failure is reported"
+    );
+    assertEquals(metaBefore, stRead(metaPath));
+    assertEquals(broken, stRead(sourcePath));
+    stClean(base);
+}
+
+@ Test public fn refreshDeletesOrphanMetadataAndIgnoresLeftovers(): Unit performs TestFailure {
+    let base = stBase("refresh-orphan");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let orphan = DiskPath.from(root).resolve("orphan.meta").toString();
+    stWrite(orphan, stMinimalMeta("orphan"));
+    let temp = DiskPath.from(root).resolve(".tmp-leftover").toString();
+    stWrite(temp, "leftover");
+    stEnsure(DiskPath.from(root).resolve(".removed").toString());
+    let ghost =
+        DiskPath.from(root).resolve(".removed").resolve("ghost.juno").toString();
+    stWrite(ghost, stScript("ghost", "Ghost"));
+    let outcome = refresh(root);
+    assertTrue(stDeleted(outcome, "orphan"), "the orphan meta was deleted");
+    assertFalse(DiskPath.from(orphan).exists(), "the orphan meta is gone");
+    assertTrue(DiskPath.from(temp).exists(), "an unrelated temp file is left alone");
+    assertTrue(DiskPath.from(ghost).exists(), "a removed script is left alone");
+    let listed = list(root);
+    assertEquals(1, listed.entries.size);
+    assertEquals("hello", listed.entries.at(0).getOrElse(stListed()).name);
+    let again = refresh(root);
+    assertTrue(stRefreshed(again, "hello"), "a second refresh still sees only the source");
+    stClean(base);
+}
+
+@ Test public fn refreshNeverOverwritesANewerFormat(): Unit performs TestFailure {
+    let base = stBase("refresh-future");
+    let root = stRoot(base);
+    stAdd(base, root, "hello", "Hello");
+    let metaPath = DiskPath.from(root).resolve("hello.meta").toString();
+    let newer = "format: 99\nname: hello\n";
+    stWrite(metaPath, newer);
+    let outcome = refresh(root);
+    assertEquals(newer, stRead(metaPath));
+    assertTrue(
+        stHasFindingFrom(outcome.findings, "newer meta", "hello"),
+        "the newer format is reported"
+    );
+    assertFalse(stRefreshed(outcome, "hello"), "the entry was not refreshed");
+    stClean(base);
+}
+
+@ Test public fn addDoesNotOverwriteANewerFormat(): Unit performs TestFailure {
+    let base = stBase("add-future");
+    let root = stRoot(base);
+    stEnsure(root);
+    stWrite(DiskPath.from(root).resolve("hello.meta").toString(), "format: 99\n");
+    let file = stInput(base, "hello", stScript("hello", "Hello"));
+    let before = snapshot(root);
+    let outcome = add(root, file, false);
+    assertTrue(stIsRejected(outcome), "a newer format is not overwritten");
+    assertEquals(before, snapshot(root));
+    stClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Scripts and outcomes
+// ---------------------------------------------------------------------------
+fn stScript(name: String, description: String): String =
+    "script " + name + " \"" + description + "\"\n\n()\n";
+
+fn stAdd(base: String, root: String, name: String, description: String): AddOutcome =
+    add(root, stInput(base, name, stScript(name, description)), false);
+
+fn stIsAdded(outcome: AddOutcome): Boolean =
+    match (outcome) {
+        case AddOutcome.Added(_, _, _, _) -> true;
+        case _ -> false;
+    };
+
+fn stAddedReplaced(outcome: AddOutcome): Boolean =
+    match (outcome) {
+        case AddOutcome.Added(_, _, replaced, _) -> replaced;
+        case _ -> false;
+    };
+
+fn stIsUnchanged(outcome: AddOutcome): Boolean =
+    match (outcome) {
+        case AddOutcome.Unchanged(_, _) -> true;
+        case _ -> false;
+    };
+
+fn stIsRejected(outcome: AddOutcome): Boolean =
+    match (outcome) {
+        case AddOutcome.Rejected(_) -> true;
+        case _ -> false;
+    };
+
+fn stAddText(outcome: AddOutcome): String =
+    match (outcome) {
+        case AddOutcome.Added(_, _, _, _) -> "added";
+        case AddOutcome.Unchanged(_, _) -> "unchanged";
+        case AddOutcome.Rejected(problem) -> problem;
+        case AddOutcome.AddFailed(problem) -> problem;
+    };
+
+fn stIsLoaded(outcome: LoadOutcome): Boolean =
+    match (outcome) {
+        case LoadOutcome.Loaded(_, _, _, _) -> true;
+        case _ -> false;
+    };
+
+fn stLoadedState(outcome: LoadOutcome): MetaState =
+    match (outcome) {
+        case LoadOutcome.Loaded(_, _, state, _) -> state;
+        case _ -> MetaState.Stale(Reason.Missing());
+    };
+
+fn stIsFresh(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.Fresh() -> true;
+        case _ -> false;
+    };
+
+fn stIsMissingState(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.Stale(reason) -> stIsMissingReason(reason);
+        case _ -> false;
+    };
+
+fn stIsMalformedState(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.Stale(reason) -> stIsMalformedReason(reason);
+        case _ -> false;
+    };
+
+fn stIsHashMismatchState(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.Stale(reason) -> stIsHashMismatchReason(reason);
+        case _ -> false;
+    };
+
+fn stIsNewerState(state: MetaState, format: Int): Boolean =
+    match (state) {
+        case MetaState.FromNewerFormat(found) -> found == format;
+        case _ -> false;
+    };
+
+fn stIsAnalyzerOldState(state: MetaState, stored: Int, current: Int): Boolean =
+    match (state) {
+        case MetaState.Stale(reason) -> stIsAnalyzerOldReason(reason, stored, current);
+        case _ -> false;
+    };
+
+fn stIsMissingReason(reason: Reason): Boolean =
+    match (reason) {
+        case Reason.Missing() -> true;
+        case _ -> false;
+    };
+
+fn stIsMalformedReason(reason: Reason): Boolean =
+    match (reason) {
+        case Reason.Malformed(_) -> true;
+        case _ -> false;
+    };
+
+fn stIsHashMismatchReason(reason: Reason): Boolean =
+    match (reason) {
+        case Reason.HashMismatch() -> true;
+        case _ -> false;
+    };
+
+fn stIsAnalyzerOldReason(reason: Reason, stored: Int, current: Int): Boolean =
+    match (reason) {
+        case Reason.AnalyzerChanged(found, running) -> found == stored and running == current;
+        case _ -> false;
+    };
+
+fn stIsShown(outcome: ShowOutcome): Boolean =
+    match (outcome) {
+        case ShowOutcome.Shown(_, _, _, _, _, _) -> true;
+        case _ -> false;
+    };
+
+fn stShownDescription(outcome: ShowOutcome): String =
+    match (outcome) {
+        case ShowOutcome.Shown(_, _, _, _, description, _) -> description;
+        case _ -> "";
+    };
+
+fn stIsRemoved(outcome: RemoveOutcome): Boolean =
+    match (outcome) {
+        case RemoveOutcome.Removed(_, _, _) -> true;
+        case _ -> false;
+    };
+
+fn stIsNoScript(outcome: RemoveOutcome): Boolean =
+    match (outcome) {
+        case RemoveOutcome.NoSuchScript(_) -> true;
+        case _ -> false;
+    };
+
+fn stListed(): Listed = Listed.new("", "", 0, MetaState.Fresh(), Option.None());
+
+fn stHasRun(meta: Metadata, ranAt: Int): Boolean =
+    match (meta.lastRun) {
+        case Option.Some(run) -> run.ranAt == ranAt;
+        case Option.None() -> false;
+    };
+
+fn stRefreshed(outcome: RefreshOutcome, name: String): Boolean {
+    for (let item in outcome.rewritten) if (item == name) return true;
+    return false;
+}
+
+fn stDeleted(outcome: RefreshOutcome, name: String): Boolean {
+    for (let item in outcome.deleted) if (item == name) return true;
+    return false;
+}
+
+fn stHasFinding(findings: ArrayList<Finding>, label: String, name: String): Boolean {
+    for (let finding in findings) {
+        if (stFindingMatches(finding, label, name)) return true;
+    }
+    return false;
+}
+
+fn stHasFindingFrom(findings: ArrayList<Finding>, label: String, name: String): Boolean =
+    stHasFinding(findings, label, name);
+
+fn stFindingMatches(finding: Finding, label: String, name: String): Boolean =
+    match (finding) {
+        case Finding.MissingMeta(found) -> label == "missing meta" and found == name;
+        case Finding.MalformedMeta(found, _) -> label == "malformed meta" and found == name;
+        case Finding.NewerMeta(found, _) -> label == "newer meta" and found == name;
+        case Finding.HashMismatch(found) -> label == "hash mismatch" and found == name;
+        case Finding.OldAnalyzer(found, _, _) -> label == "old analyzer" and found == name;
+        case Finding.OrphanMeta(found) -> label == "orphan meta" and found == name;
+        case Finding.SourceUnreadable(found, _) -> label == "source unreadable" and found == name;
+        case Finding.AnalysisFailed(found, _, _, _) -> label == "analysis failed" and found == name;
+        case Finding.InvalidFileName(found) -> label == "invalid file name" and found == name;
+        case Finding.CatalogUnreadable(_) -> label == "catalog unreadable";
+    };
+
+// ---------------------------------------------------------------------------
+// Metadata helpers
+// ---------------------------------------------------------------------------
+fn stReadMeta(path: String, name: String): Metadata =
+    match (decodeMeta(stRead(path), name)) {
+        case MetaOutcome.Readable(meta) -> meta;
+        case _ -> stEmptyMeta(name);
+    };
+
+fn stEmptyMeta(name: String): Metadata =
+    Metadata.new(
+        name,
+        ContentHash.new("sha256", ""),
+        1,
+        "",
+        ArrayList<MetaParam>.empty(),
+        stAbsentDeclared(),
+        Option.None()
+    );
+
+fn stAbsentDeclared(): Declared =
+    Declared.new(stAbsent(), stAbsent(), stAbsent(), stAbsent(), stAbsent());
+
+fn stAbsent(): KindFootprint =
+    KindFootprint.new(EffectState.Absent(), ArrayList<String>.empty());
+
+fn stMetaWith(meta: Metadata, analyzer: Int, run: Option<LastRun>): Metadata =
+    Metadata.new(meta.name, meta.hash, analyzer, meta.description, meta.params, meta.declared, run);
+
+fn stWriteMeta(path: String, meta: Metadata): Unit = stWrite(path, encodeMeta(meta));
+
+fn stMinimalMeta(name: String): String =
+    "format: 1\n"
+        + "name: "
+        + name
+        + "\n"
+        + "hash: sha256:"
+        + stRepeat("a", 64)
+        + "\n"
+        + "analyzer: 1\n"
+        + "description: \n"
+        + "declared-reads: none\n"
+        + "declared-writes: none\n"
+        + "declared-moves: none\n" + "declared-deletes: none\n" + "declared-time: none\n";
+
+fn stRepeat(text: String, count: Int): String {
+    let mut result = "";
+    let mut index = 0;
+    while (index < count) {
+        result = result + text;
+        index = index + 1;
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+fn stBase(label: String): String {
+    let base = System.getProperty("java.io.tmpdir") ?? ".";
+    let name = "juno-store-" + label + "-" + System.nanoTime().toString();
+    return DiskPath.from(base).resolve(name).toString();
+}
+
+fn stRoot(base: String): String = DiskPath.from(base).resolve("catalog").toString();
+
+fn stInput(base: String, name: String, text: String): String {
+    let directory = DiskPath.from(base).resolve("input").toString();
+    stEnsure(directory);
+    let path = DiskPath.from(directory).resolve(name + ".juno").toString();
+    stWrite(path, text);
+    return path;
+}
+
+fn stEnsure(path: String): Unit =
+    handle (DiskPath.from(path).createDirectories()) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn stWrite(path: String, text: String): Unit =
+    handle (writeText(DiskPath.from(path), text)) with {
+        case IoFailure.cause(cause) ->();
+        case DisposeFailure ->();
+    };
+
+fn stRead(path: String): String =
+    handle (readText(DiskPath.from(path))) with {
+        case IoFailure.cause(cause) -> "<missing>";
+    };
+
+fn stClean(base: String): Unit {
+    let paths = stTree(base);
+    let mut index = paths.size;
+    while (index > 0) {
+        index = index - 1;
+        let path = DiskPath.from(paths.at(index).getOrElse(""));
+        handle (path.deleteIfExists()) with {
+            case IoFailure.cause(cause) ->();
+        };
+    }
+}
+
+fn stTree(root: String): ArrayList<String> {
+    if (not DiskPath.from(root).exists()) return ArrayList<String>.empty();
+    return handle (stTreeUnit(root)) with {
+        case IoFailure.cause(cause) -> ArrayList<String>.empty();
+    };
+}
+
+fn stTreeUnit(root: String): ArrayList<String> performs IoFailure {
+    let items = DiskPath.from(root).walk();
+    let paths = ArrayList<String>.empty();
+    for (let item in items) paths.add(item.toString());
+    return paths;
+}
+
+/// Every path, its kind, and its bytes, so a no-write test can compare two snapshots.
+fn snapshot(root: String): String {
+    let paths = stTree(root);
+    let lines = ArrayList<String>.empty();
+    for (let path in paths) {
+        let item = DiskPath.from(path);
+        if (item.isFile()) {
+            lines.add(path + "\n" + stRead(path));
+        } else {
+            lines.add(path + "\n<directory>");
+        }
+    }
+    lines.sort();
+    let mut text = "";
+    for (let line in lines) text = text + line + "\n";
+    return text;
+}

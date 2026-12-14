@@ -58,7 +58,7 @@ import zeron.test.assertTrue;
     assertFalse(hasOption(metaPath(root, "clean_logs/../../other")), "traversal names make no path");
     let removed = removedPath(root, "clean_logs", 123).getOrElse("");
     assertTrue(removed.endsWith("clean_logs-123.juno"), "the removed file carries the stamp");
-    assertTrue(removed.contains("removed"), "the removed file sits under removed/");
+    assertTrue(removed.contains(".removed"), "the removed file sits under .removed/");
     assertFalse(hasOption(removedPath(root, "con", 123)), "invalid names make no removed path");
 }
 

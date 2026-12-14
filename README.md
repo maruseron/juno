@@ -34,7 +34,7 @@ Juno is written in Zeron.
 | Interpreter | Evaluates a checked script and builds a plan of file changes. | Implemented |
 | Executor | Runs the plan against the disk. | Implemented |
 | Host facades | Tiny Java bridge for host file facts, copy/move, hashing, and terminal detection. | Implemented |
-| Catalog | Stores, lists, inspects, and runs scripts. | Metadata model implemented; commands planned |
+| Catalog | Stores, lists, inspects, and runs scripts. | Store operations implemented; command line planned |
 | Command line | Reads command-line arguments and dispatches catalog commands. | Planned |
 
 The planned path-conflict checks in the analyzer are not implemented yet.
@@ -42,9 +42,8 @@ The planned path-conflict checks in the analyzer are not implemented yet.
 ## Status
 
 Working prototype. The five-stage language pipeline, the plan executor, and the catalog
-metadata model are implemented and tested. The catalog commands and the command-line
-front end are not built yet, so there is no `juno` command and `src/juno.zn` is still a
-placeholder entry point.
+store operations are implemented and tested. The command-line front end is not built yet,
+so there is no `juno` command and `src/juno.zn` is still a placeholder entry point.
 
 ## Documents
 

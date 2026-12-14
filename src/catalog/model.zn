@@ -77,12 +77,12 @@ public fn entryOf(root: String, name: String): Option<Entry> {
     );
 }
 
-/// The `<name>-<stamp>.juno` path under `root/removed`, or `None` when the name is
+/// The `<name>-<stamp>.juno` path under `root/.removed`, or `None` when the name is
 /// invalid.
 public fn removedPath(root: String, name: String, stamp: Int): Option<String> {
     if (hasProblem(validateName(name))) return Option<String>.None();
     let fileName = name + "-" + stamp.toString() + ".juno";
-    return Option.Some(DiskPath.from(root).resolve("removed").resolve(fileName).toString());
+    return Option.Some(DiskPath.from(root).resolve(".removed").resolve(fileName).toString());
 }
 
 fn pathFor(root: String, name: String, suffix: String): Option<String> =
