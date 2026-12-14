@@ -71,8 +71,12 @@ Decided already:
 - **`File` is a record.** It holds `path`, `name`, `ext`, `size`, `modified`, `kind`.
   The grammar needs a record type and a record literal before this works. See
   [grammar.ebnf](grammar.ebnf).
-- **Two error types.** `Result<T, FsError>` for a file step that can fail, and
-  `Option<T>` for a value that may be missing. There is no nullable type.
+- **Two error types.** `Result a FsError` for a file step that can fail, and `Option a`
+  for a value that may be missing. There is no nullable type.
+- **Type arguments follow the name.** A type constructor takes its arguments like a
+  call: `List File`, `Option (List File)`, `Result Str FsError`. A lowercase name is a
+  type variable: `List a`. One function argument needs no parentheses, so a built-in
+  reads `map: (List a, a -> b) -> List b`.
 - **A script may be a query.** When the pipeline changes nothing, the script returns a
   value, such as a count. When it changes something, it returns the result of the plan.
   Both cases are one shape.
@@ -98,6 +102,29 @@ run it. These calls are settled for it.
   prints one `field: value` per line.
 - **One script is one unit.** A script cannot call another script.
 - **File name.** A script is a `<name>.juno` file. The file name is the script name.
+
+### Built-in steps
+
+A pipe passes the value on its left as the first argument, so the first parameter of a
+step is the value it works on.
+
+| Step | Type | Effect |
+| --- | --- | --- |
+| `files(dir: Path, recursive: Bool = false)` | `List File` | read |
+| `stat(path: Path)` | `Result File FsError` | read |
+| `read(file: File)` | `Result Str FsError` | read |
+| `write(path: Path, text: Str)` | `Unit` | write |
+| `copy(from: Path, to: Path)` | `Unit` | read, write |
+| `move(from: Path, to: Path)` | `Unit` | move |
+| `delete(file: File)` | `Unit` | delete |
+| `now()` | `Time` | time |
+| `map(items: List a, step: a -> b)` | `List b` | the step |
+| `filter(items: List a, keep: a -> Bool)` | `List a` | the keep function |
+| `fold(items: List a, start: b, step: (b, a) -> b)` | `b` | the step |
+
+A step that changes a file returns `Unit`. It adds one entry to the plan, and only the
+executor can fail. A step that reads the disk at once returns a `Result`, because it can
+fail while the script runs.
 
 The language is called Juno. The implementation stays in Zeron, in `src/`.
 

@@ -152,7 +152,7 @@ atom = literal
      | recordLiteral
      | ifExpression
      | letExpression
-     | "(" expression ")"
+     | "(", expression, ")"
      | IDENTIFIER ;
 
 (* Used in type position only. *)
@@ -162,7 +162,7 @@ qualifiedName = IDENTIFIER, { ".", IDENTIFIER } ;
 (* A backslash, one or more names, then an arrow. The names have no type here, so the
    analyzer takes their types from the place where the function is used. *)
 
-lambda = "\", identifierSequence, "->", expression ;
+lambda = "\\", identifierSequence, "->", expression ;
 
 identifierSequence = IDENTIFIER, { ",", IDENTIFIER } ;
 
@@ -193,20 +193,32 @@ literal = INT
         | "false"
         | "()" ;            (* unit: the value of a step that returns nothing *)
 
-(* Types. A function type is right associative and uses "->", the same arrow as a def.
-   Type arguments use angle brackets. *)
+(* Types. A type constructor takes its arguments by juxtaposition, the way a call takes
+   its arguments: "List File", "Option (List File)", "Result Str FsError". Application
+   binds tighter than "->", so "List File -> Bool" is a function from a list to a bool.
+   An argument is one atomic type, so a nested application needs parentheses. Without
+   them "List List File" reads as two arguments, not as a list of lists.
+   A lowercase name is a type variable: "List a" and "(List a, a -> b) -> List b". It is
+   written the same way as a concrete name, and the analyzer treats a lowercase name as
+   a variable. The definition that holds it quantifies it.
+   A function type is right associative and uses "->", the same arrow as a def. One
+   argument needs no parentheses: "File -> Bool". Two or more do: "(b, a) -> b". *)
 
-type = atomicType, [ "->", type ] ;
+type = typeApplication, [ "->", type ]
+     | "(", type, { ",", type }, ")", "->", type ;
 
-atomicType = qualifiedName, [ "<", type, { ",", type }, ">" ]
+typeApplication = qualifiedName, { atomicType } ;
+
+atomicType = qualifiedName
+           | "(", type, ")"
            | recordType ;
 
 recordType = "{", [ fieldType, { ",", fieldType } ], "}" ;
 
 fieldType = IDENTIFIER, ":", type ;
 
-(* There is no nullable type. A missing value is an Option<T>. List<T> and Option<T> fit
-   the angle-bracket form above.
+(* There is no nullable type. A missing value is an Option a. List a, Option a, and
+   Result a FsError use the application form above.
    "Path" is a distinct type, not an alias for String. The analyzer enforces it, so this
    grammar needs no new production for it.
    A record type uses ":"; a record value uses "=", the same sign as a named argument. *)

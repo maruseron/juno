@@ -89,10 +89,50 @@ public fn negatesAFieldRead(): Unit performs TestFailure {
     assertEquals("(negate (field a b))", render(script.action));
 }
 
+/// A type constructor takes its arguments like a call: `List Int`, not `List<Int>`.
 @Test
-public fn readsAGenericType(): Unit performs TestFailure {
-    let script = scriptOf(parsed("script t \"d\"\nparam xs: List<Int> = []\n\nxs\n"));
-    assertEquals("xs: List<Int> = []", paramsText(script.params));
+public fn readsTypeArgumentsByApplication(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\nparam xs: List Int = []\n\nxs\n"));
+    assertEquals("xs: List Int = []", paramsText(script.params));
+}
+
+@Test
+public fn readsATypeVariable(): Unit performs TestFailure {
+    let script = scriptOf(
+        parsed("script t \"d\"\ndef keep(a: List a, f: a -> Bool) -> List a = a\n\n[1]\n")
+    );
+    assertEquals("keep(a: List a, f: a -> Bool) -> List a = a", defsText(script.defs));
+}
+
+@Test
+public fn readsAFunctionTypeWithTwoArguments(): Unit performs TestFailure {
+    let script = scriptOf(
+        parsed("script t \"d\"\ndef fold(b: b, f: (b, a) -> b) -> b = b\n\n1\n")
+    );
+    assertEquals("fold(b: b, f: (b, a) -> b) -> b = b", defsText(script.defs));
+}
+
+/// An argument is one atomic type, so a nested application needs parentheses.
+@Test
+public fn readsANestedTypeArgument(): Unit performs TestFailure {
+    let script = scriptOf(
+        parsed("script t \"d\"\nparam xs: List (List Int) = []\n\nxs\n")
+    );
+    assertEquals("xs: List (List Int) = []", paramsText(script.params));
+}
+
+/// Application binds tighter than the arrow.
+@Test
+public fn readsAFunctionThatTakesAList(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\ndef count(xs: List File) -> Int = 0\n\n1\n"));
+    assertEquals("count(xs: List File) -> Int = 0", defsText(script.defs));
+}
+
+@Test
+public fn rejectsAngleBracketsInAType(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\nparam xs: List<Int> = []\n\nxs\n");
+    assertTrue(hasError(outcome), "List<Int> is not a Juno type");
+    assertEquals("2:15", errorPlace(outcome));
 }
 
 @Test
@@ -173,18 +213,39 @@ fn paramTypesText(params: ArrayList<Param>): String {
 
 fn typeText(kind: TypeRef): String = match (kind) {
     case TypeRef.NamedType(name) -> name;
-    case TypeRef.GenericType(name, args) -> name + "<" + typeListText(args) + ">";
+    case TypeRef.GenericType(name, args) -> name + " " + typeArgumentsText(args);
     case TypeRef.RecordType(fields) -> "{" + fieldTypesText(fields) + "}";
-    case TypeRef.FunctionType(from, to) -> "(" + typeText(from) + ") -> " + typeText(to);
+    case TypeRef.FunctionType(params, result) -> functionTypeText(params, result);
 };
 
-fn typeListText(types: ArrayList<TypeRef>): String {
+fn typeArgumentsText(types: ArrayList<TypeRef>): String {
     let mut text = "";
     for (let item in types) {
-        if (text.length() > 0) text = text + ", ";
-        text = text + typeText(item);
+        if (text.length() > 0) text = text + " ";
+        text = text + typeArgumentText(item);
     }
     return text;
+}
+
+fn typeArgumentText(kind: TypeRef): String = match (kind) {
+    case TypeRef.NamedType(name) -> name;
+    case _ -> "(" + typeText(kind) + ")";
+};
+
+fn typeParameterText(kind: TypeRef): String = match (kind) {
+    case TypeRef.FunctionType(params, result) -> "(" + functionTypeText(params, result) + ")";
+    case _ -> typeText(kind);
+};
+
+/// One argument needs no parentheses; two or more do.
+fn functionTypeText(params: ArrayList<TypeRef>, result: TypeRef): String {
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + typeParameterText(item);
+    }
+    if (params.size == 1) return text + " -> " + typeText(result);
+    return "(" + text + ") -> " + typeText(result);
 }
 
 fn fieldTypesText(fields: ArrayList<FieldType>): String {

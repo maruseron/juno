@@ -7,7 +7,7 @@ public type TypeRef =
       NamedType(name: String)
     | GenericType(name: String, args: ArrayList<TypeRef>)
     | RecordType(fields: ArrayList<FieldType>)
-    | FunctionType(from: TypeRef, to: TypeRef);
+    | FunctionType(params: ArrayList<TypeRef>, result: TypeRef);
 
 public type FieldType = (name: String, kind: TypeRef);
 

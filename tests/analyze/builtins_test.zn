@@ -1,0 +1,156 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+@Test
+public fn statesTheDeleteSignature(): Unit performs TestFailure {
+    assertEquals("delete(file: File) -> Unit : delete", describe("delete"));
+}
+
+@Test
+public fn statesTheFilesSignature(): Unit performs TestFailure {
+    assertEquals("files(dir: Path, recursive: Bool?) -> List File : read", describe("files"));
+}
+
+@Test
+public fn statesTheReadSignature(): Unit performs TestFailure {
+    assertEquals("read(file: File) -> Result Str FsError : read", describe("read"));
+}
+
+@Test
+public fn statesTheCopyEffect(): Unit performs TestFailure {
+    assertEquals("copy(from: Path, to: Path) -> Unit : read write", describe("copy"));
+}
+
+@Test
+public fn statesTheNowEffect(): Unit performs TestFailure {
+    assertEquals("now() -> Time : time", describe("now"));
+}
+
+/// The piped value is the first argument, so a collection step takes the collection first
+/// and the function second.
+@Test
+public fn putsThePipedValueFirst(): Unit performs TestFailure {
+    assertEquals(
+        "map(items: List a, step: a -> b) -> List b : effect of argument 1",
+        describe("map")
+    );
+    assertEquals(
+        "filter(items: List a, keep: a -> Bool) -> List a : effect of argument 1",
+        describe("filter")
+    );
+    assertEquals(
+        "fold(items: List a, start: b, step: (b, a) -> b) -> b : effect of argument 2",
+        describe("fold")
+    );
+}
+
+@Test
+public fn findsTheParameterOfANamedArgument(): Unit performs TestFailure {
+    assertEquals("1", indexOf("files", "recursive"));
+    assertEquals("0", indexOf("delete", "file"));
+    assertEquals("-1", indexOf("delete", "recursive"));
+}
+
+@Test
+public fn knowsTheBuiltInTypes(): Unit performs TestFailure {
+    assertEquals("Path", shown(plainType("Path")));
+    assertEquals("Int", shown(plainType("Int")));
+    assertEquals("none", shown(plainType("List")));
+    assertEquals("1", arityOf("List"));
+    assertEquals("2", arityOf("Result"));
+    assertEquals("none", arityOf("File"));
+}
+
+@Test
+public fn spellsATypeTheWayAReaderWritesIt(): Unit performs TestFailure {
+    assertEquals(
+        "List (List File)",
+        show(ValueType.ListType(ValueType.ListType(ValueType.FileType())))
+    );
+    assertEquals(
+        "Result Str FsError",
+        show(ValueType.ResultType(ValueType.StrType(), ValueType.FsErrorType()))
+    );
+    assertEquals("(b, a) -> b", show(twoArgumentFunction()));
+    assertEquals("{ path: Path, size: Int }", show(recordExample()));
+}
+
+@Test
+public fn readsTheFieldsOfABuiltInType(): Unit performs TestFailure {
+    assertEquals("Str", shown(fieldType(ValueType.FileType(), "ext")));
+    assertEquals("Time", shown(fieldType(ValueType.FileType(), "modified")));
+    assertEquals("Duration", shown(fieldType(ValueType.IntType(), "days")));
+    assertEquals("none", shown(fieldType(ValueType.StrType(), "days")));
+}
+
+@Test
+public fn tellsATypeVariableFromATypeName(): Unit performs TestFailure {
+    assertTrue(isVariableName("a"), "a lowercase name is a variable");
+    assertTrue(isVariableName("item"), "a lowercase word is a variable too");
+    assertFalse(isVariableName("File"), "a capitalized name is a type");
+    assertFalse(isVariableName(""), "an empty name is not a variable");
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn describe(name: String): String = match (lookup(name)) {
+    case Option.Some(step) -> render(step);
+    case Option.None() -> "none";
+};
+
+fn render(step: Step): String =
+    step.name + "(" + paramsText(step.params) + ") -> " + show(step.result) + " : "
+    + effectLabel(step.impact);
+
+fn paramsText(params: ArrayList<ParamSpec>): String {
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item.name + ": " + show(item.kind) + mark(item.optional);
+    }
+    return text;
+}
+
+fn mark(optional: Boolean): String = if (optional) then "?" else "";
+
+fn effectLabel(impact: StepEffect): String = match (impact) {
+    case StepEffect.Fixed(kind) -> effectText(kind);
+    case StepEffect.Applied(index) -> "effect of argument " + index.toString();
+};
+
+fn indexOf(step: String, name: String): String = match (lookup(step)) {
+    case Option.Some(value) -> parameterIndex(value, name).toString();
+    case Option.None() -> "none";
+};
+
+fn shown(kind: Option<ValueType>): String = match (kind) {
+    case Option.Some(value) -> show(value);
+    case Option.None() -> "none";
+};
+
+fn arityOf(name: String): String = match (typeArity(name)) {
+    case Option.Some(value) -> value.toString();
+    case Option.None() -> "none";
+};
+
+fn twoArgumentFunction(): ValueType {
+    let mut params = ArrayList<ValueType>.empty();
+    params.add(ValueType.VariableType("b"));
+    params.add(ValueType.VariableType("a"));
+    return ValueType.FunctionType(params, ValueType.VariableType("b"));
+}
+
+fn recordExample(): ValueType {
+    let mut fields = ArrayList<FieldOf>.empty();
+    fields.add(FieldOf.new("path", ValueType.PathType()));
+    fields.add(FieldOf.new("size", ValueType.IntType()));
+    return ValueType.RecordType(fields);
+}

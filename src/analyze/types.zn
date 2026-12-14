@@ -1,0 +1,102 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+
+/// A type after the analyzer resolves the names in the source.
+///
+/// `VariableType` is a generic type variable, as in `List a`. The definition that holds
+/// the variable quantifies it, and the analyzer fills it in at each call site.
+public type ValueType =
+      PathType
+    | StrType
+    | IntType
+    | FloatType
+    | BoolType
+    | UnitType
+    | TimeType
+    | DurationType
+    | FileType
+    | FileKindType
+    | FsErrorType
+    | ListType(item: ValueType)
+    | OptionType(item: ValueType)
+    | ResultType(ok: ValueType, error: ValueType)
+    | RecordType(fields: ArrayList<FieldOf>)
+    | FunctionType(params: ArrayList<ValueType>, result: ValueType)
+    | VariableType(name: String);
+
+/// One field of a record type.
+public type FieldOf = (name: String, kind: ValueType);
+
+/// The type as a reader writes it: `List File`, `a -> Bool`.
+///
+/// One function argument needs no parentheses. Two or more do, as in a def.
+public fn show(kind: ValueType): String = match (kind) {
+    case ValueType.PathType() -> "Path";
+    case ValueType.StrType() -> "Str";
+    case ValueType.IntType() -> "Int";
+    case ValueType.FloatType() -> "Float";
+    case ValueType.BoolType() -> "Bool";
+    case ValueType.UnitType() -> "Unit";
+    case ValueType.TimeType() -> "Time";
+    case ValueType.DurationType() -> "Duration";
+    case ValueType.FileType() -> "File";
+    case ValueType.FileKindType() -> "FileKind";
+    case ValueType.FsErrorType() -> "FsError";
+    case ValueType.ListType(item) -> "List " + argumentShow(item);
+    case ValueType.OptionType(item) -> "Option " + argumentShow(item);
+    case ValueType.ResultType(ok, error) ->
+        "Result " + argumentShow(ok) + " " + argumentShow(error);
+    case ValueType.RecordType(fields) -> recordShow(fields);
+    case ValueType.FunctionType(params, result) -> functionShow(params, result);
+    case ValueType.VariableType(name) -> name;
+};
+
+/// A type in argument position. A type with its own argument needs parentheses, so
+/// `List (List File)` never reads as `List List File`.
+fn argumentShow(kind: ValueType): String = match (kind) {
+    case ValueType.ListType(item) -> "(" + show(kind) + ")";
+    case ValueType.OptionType(item) -> "(" + show(kind) + ")";
+    case ValueType.ResultType(ok, error) -> "(" + show(kind) + ")";
+    case ValueType.FunctionType(params, result) -> "(" + show(kind) + ")";
+    case ValueType.RecordType(fields) -> "(" + show(kind) + ")";
+    case _ -> show(kind);
+};
+
+/// A type in a parameter list. Two parameters are already inside parentheses, so only a
+/// function type needs another pair.
+fn parameterShow(kind: ValueType): String = match (kind) {
+    case ValueType.FunctionType(params, result) -> "(" + functionShow(params, result) + ")";
+    case _ -> show(kind);
+};
+
+fn functionShow(params: ArrayList<ValueType>, result: ValueType): String {
+    if (params.size == 1) {
+        let only = params.at(0).getOrElse(ValueType.UnitType());
+        return parameterShow(only) + " -> " + show(result);
+    }
+    let mut text = "";
+    for (let item in params) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + parameterShow(item);
+    }
+    return "(" + text + ") -> " + show(result);
+}
+
+fn recordShow(fields: ArrayList<FieldOf>): String {
+    if (fields.size == 0) return "{}";
+    return "{ " + fieldsShow(fields) + " }";
+}
+
+fn fieldsShow(fields: ArrayList<FieldOf>): String {
+    let mut text = "";
+    for (let field in fields) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + field.name + ": " + show(field.kind);
+    }
+    return text;
+}
+
+/// Two types are the same when they print the same. The spelling is canonical, so this
+/// comparison is exact for the first version. A later unification pass replaces it.
+public fn same(left: ValueType, right: ValueType): Boolean = show(left) == show(right);

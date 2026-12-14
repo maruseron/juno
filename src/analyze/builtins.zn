@@ -1,0 +1,365 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+
+/// What a step does to the disk or to the clock.
+///
+/// The four disk kinds follow the plan entries. `usesTime` is set by `now`, because two
+/// runs of the same script can then give different results.
+public type Effect = (
+    reads: Boolean,
+    writes: Boolean,
+    moves: Boolean,
+    deletes: Boolean,
+    usesTime: Boolean
+);
+
+public fn noEffect(): Effect = Effect.new(false, false, false, false, false);
+
+public fn readEffect(): Effect = Effect.new(true, false, false, false, false);
+
+public fn writeEffect(): Effect = Effect.new(false, true, false, false, false);
+
+public fn moveEffect(): Effect = Effect.new(false, false, true, false, false);
+
+public fn deleteEffect(): Effect = Effect.new(false, false, false, true, false);
+
+public fn timeEffect(): Effect = Effect.new(false, false, false, false, true);
+
+/// The effect of both parts. Two steps that run after each other add their effects.
+public fn joined(left: Effect, right: Effect): Effect = Effect.new(
+    left.reads or right.reads,
+    left.writes or right.writes,
+    left.moves or right.moves,
+    left.deletes or right.deletes,
+    left.usesTime or right.usesTime
+);
+
+public fn isPure(impact: Effect): Boolean =
+       not impact.reads
+    and not impact.writes
+    and not impact.moves
+    and not impact.deletes
+    and not impact.usesTime;
+
+/// The kinds in a fixed order, for a badge or a message: `read delete`.
+public fn effectText(impact: Effect): String {
+    let mut kinds = ArrayList<String>.empty();
+    if (impact.reads) kinds.add("read");
+    if (impact.writes) kinds.add("write");
+    if (impact.moves) kinds.add("move");
+    if (impact.deletes) kinds.add("delete");
+    if (impact.usesTime) kinds.add("time");
+    if (kinds.size == 0) return "none";
+    let mut text = "";
+    for (let kind in kinds) {
+        if (text.length() > 0) text = text + " ";
+        text = text + kind;
+    }
+    return text;
+}
+
+// ---------------------------------------------------------------------------
+// Steps
+// ---------------------------------------------------------------------------
+
+/// One parameter of a built-in step. An optional parameter has a default, so a script
+/// may leave it out.
+public type ParamSpec = (name: String, kind: ValueType, optional: Boolean);
+
+/// Where the effect of a step comes from.
+///
+/// `Fixed` states the effect. `Applied` takes the effect of the function argument at that
+/// position, so `map` deletes when it applies `delete`.
+public type StepEffect =
+      Fixed(impact: Effect)
+    | Applied(index: Int);
+
+/// One built-in step: its name, its parameters in order, its result, and its effect.
+///
+/// The piped value is the first argument, so the first parameter is the collection a step
+/// works on. `list |> map f` is `map(list, f)`.
+public type Step =
+    (name: String, params: ArrayList<ParamSpec>, result: ValueType, impact: StepEffect);
+
+/// Every built-in step. A script cannot add one.
+public fn steps(): ArrayList<Step> {
+    let mut table = ArrayList<Step>.empty();
+
+    table.add(
+        Step.new(
+            "files",
+            params2(
+                required("dir", ValueType.PathType()),
+                optional("recursive", ValueType.BoolType())
+            ),
+            ValueType.ListType(ValueType.FileType()),
+            StepEffect.Fixed(readEffect())
+        )
+    );
+    table.add(
+        Step.new(
+            "stat",
+            params1(required("path", ValueType.PathType())),
+            fallible(ValueType.FileType()),
+            StepEffect.Fixed(readEffect())
+        )
+    );
+    table.add(
+        Step.new(
+            "read",
+            params1(required("file", ValueType.FileType())),
+            fallible(ValueType.StrType()),
+            StepEffect.Fixed(readEffect())
+        )
+    );
+    table.add(
+        Step.new(
+            "write",
+            params2(required("path", ValueType.PathType()), required("text", ValueType.StrType())),
+            ValueType.UnitType(),
+            StepEffect.Fixed(writeEffect())
+        )
+    );
+    table.add(
+        Step.new(
+            "copy",
+            params2(required("from", ValueType.PathType()), required("to", ValueType.PathType())),
+            ValueType.UnitType(),
+            StepEffect.Fixed(joined(readEffect(), writeEffect()))
+        )
+    );
+    table.add(
+        Step.new(
+            "move",
+            params2(required("from", ValueType.PathType()), required("to", ValueType.PathType())),
+            ValueType.UnitType(),
+            StepEffect.Fixed(moveEffect())
+        )
+    );
+    table.add(
+        Step.new(
+            "delete",
+            params1(required("file", ValueType.FileType())),
+            ValueType.UnitType(),
+            StepEffect.Fixed(deleteEffect())
+        )
+    );
+    table.add(
+        Step.new("now", params0(), ValueType.TimeType(), StepEffect.Fixed(timeEffect()))
+    );
+    table.add(
+        Step.new(
+            "map",
+            params2(
+                required("items", ValueType.ListType(variable("a"))),
+                required("step", functionOf(types1(variable("a")), variable("b")))
+            ),
+            ValueType.ListType(variable("b")),
+            StepEffect.Applied(1)
+        )
+    );
+    table.add(
+        Step.new(
+            "filter",
+            params2(
+                required("items", ValueType.ListType(variable("a"))),
+                required("keep", functionOf(types1(variable("a")), ValueType.BoolType()))
+            ),
+            ValueType.ListType(variable("a")),
+            StepEffect.Applied(1)
+        )
+    );
+    table.add(
+        Step.new(
+            "fold",
+            params3(
+                required("items", ValueType.ListType(variable("a"))),
+                required("start", variable("b")),
+                required(
+                    "step",
+                    functionOf(types2(variable("b"), variable("a")), variable("b"))
+                )
+            ),
+            variable("b"),
+            StepEffect.Applied(2)
+        )
+    );
+
+    return table;
+}
+
+/// The step with this name, or `Option.None()` when it is not a built-in step.
+public fn lookup(name: String): Option<Step> {
+    for (let item in steps()) {
+        if (item.name == name) return Option.Some(item);
+    }
+    return Option<Step>.None();
+}
+
+/// The position of the parameter with this name, or -1.
+public fn parameterIndex(step: Step, name: String): Int {
+    let mut index = 0;
+    for (let item in step.params) {
+        if (item.name == name) return index;
+        index = index + 1;
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/// A name and the type it stands for.
+public type NamedType = (name: String, kind: ValueType);
+
+/// A name and the count of arguments it takes.
+public type Arity = (name: String, count: Int);
+
+/// A built-in type that takes no argument, with its spelling in the source.
+fn plainTypes(): ArrayList<NamedType> {
+    let mut table = ArrayList<NamedType>.empty();
+    table.add(NamedType.new("Path", ValueType.PathType()));
+    table.add(NamedType.new("Str", ValueType.StrType()));
+    table.add(NamedType.new("Int", ValueType.IntType()));
+    table.add(NamedType.new("Float", ValueType.FloatType()));
+    table.add(NamedType.new("Bool", ValueType.BoolType()));
+    table.add(NamedType.new("Unit", ValueType.UnitType()));
+    table.add(NamedType.new("Time", ValueType.TimeType()));
+    table.add(NamedType.new("Duration", ValueType.DurationType()));
+    table.add(NamedType.new("File", ValueType.FileType()));
+    table.add(NamedType.new("FileKind", ValueType.FileKindType()));
+    table.add(NamedType.new("FsError", ValueType.FsErrorType()));
+    return table;
+}
+
+/// The built-in type with this name, or `Option.None()` when the name is not a type.
+public fn plainType(name: String): Option<ValueType> = findIn(plainTypes(), name);
+
+fn arities(): ArrayList<Arity> {
+    let mut table = ArrayList<Arity>.empty();
+    table.add(Arity.new("List", 1));
+    table.add(Arity.new("Option", 1));
+    table.add(Arity.new("Result", 2));
+    return table;
+}
+
+/// How many arguments a built-in type constructor takes.
+public fn typeArity(name: String): Option<Int> {
+    for (let item in arities()) {
+        if (item.name == name) return Option.Some(item.count);
+    }
+    return Option<Int>.None();
+}
+
+/// A type variable is a lowercase name, as in `List a`.
+///
+/// The parser reads `a` and `File` the same way, so the analyzer decides here. A name
+/// with no lowercase letter is not a variable, so `A` is a type name.
+public fn isVariableName(name: String): Boolean =
+       name.length() > 0
+    and name == name.toLowerCase()
+    and name != name.toUpperCase();
+
+/// The type of a field, or `Option.None()` when the owner has no such field.
+public fn fieldType(owner: ValueType, name: String): Option<ValueType> = match (owner) {
+    case ValueType.FileType() -> findIn(fileFields(), name);
+    case ValueType.IntType() -> findIn(intFields(), name);
+    case ValueType.DurationType() -> findIn(durationFields(), name);
+    case _ -> Option<ValueType>.None();
+};
+
+fn fileFields(): ArrayList<NamedType> {
+    let mut table = ArrayList<NamedType>.empty();
+    table.add(NamedType.new("path", ValueType.PathType()));
+    table.add(NamedType.new("name", ValueType.StrType()));
+    table.add(NamedType.new("ext", ValueType.StrType()));
+    table.add(NamedType.new("size", ValueType.IntType()));
+    table.add(NamedType.new("modified", ValueType.TimeType()));
+    table.add(NamedType.new("kind", ValueType.FileKindType()));
+    return table;
+}
+
+/// A count of days, hours, minutes, or seconds, as in `days.days`.
+fn intFields(): ArrayList<NamedType> {
+    let mut table = ArrayList<NamedType>.empty();
+    table.add(NamedType.new("days", ValueType.DurationType()));
+    table.add(NamedType.new("hours", ValueType.DurationType()));
+    table.add(NamedType.new("minutes", ValueType.DurationType()));
+    table.add(NamedType.new("seconds", ValueType.DurationType()));
+    return table;
+}
+
+/// A duration in a smaller unit, as in `duration.hours`.
+fn durationFields(): ArrayList<NamedType> {
+    let mut table = ArrayList<NamedType>.empty();
+    table.add(NamedType.new("days", ValueType.IntType()));
+    table.add(NamedType.new("hours", ValueType.IntType()));
+    table.add(NamedType.new("minutes", ValueType.IntType()));
+    table.add(NamedType.new("seconds", ValueType.IntType()));
+    return table;
+}
+
+/// The type of the first entry with this name, or `Option.None()`.
+fn findIn(table: ArrayList<NamedType>, name: String): Option<ValueType> {
+    for (let item in table) {
+        if (item.name == name) return Option.Some(item.kind);
+    }
+    return Option<ValueType>.None();
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn required(name: String, kind: ValueType): ParamSpec = ParamSpec.new(name, kind, false);
+
+fn optional(name: String, kind: ValueType): ParamSpec = ParamSpec.new(name, kind, true);
+
+fn fallible(ok: ValueType): ValueType = ValueType.ResultType(ok, ValueType.FsErrorType());
+
+fn variable(name: String): ValueType = ValueType.VariableType(name);
+
+fn functionOf(params: ArrayList<ValueType>, result: ValueType): ValueType =
+    ValueType.FunctionType(params, result);
+
+fn params0(): ArrayList<ParamSpec> = ArrayList<ParamSpec>.empty();
+
+fn params1(a: ParamSpec): ArrayList<ParamSpec> {
+    let mut list = ArrayList<ParamSpec>.empty();
+    list.add(a);
+    return list;
+}
+
+fn params2(a: ParamSpec, b: ParamSpec): ArrayList<ParamSpec> {
+    let mut list = ArrayList<ParamSpec>.empty();
+    list.add(a);
+    list.add(b);
+    return list;
+}
+
+fn params3(a: ParamSpec, b: ParamSpec, c: ParamSpec): ArrayList<ParamSpec> {
+    let mut list = ArrayList<ParamSpec>.empty();
+    list.add(a);
+    list.add(b);
+    list.add(c);
+    return list;
+}
+
+fn types1(a: ValueType): ArrayList<ValueType> {
+    let mut list = ArrayList<ValueType>.empty();
+    list.add(a);
+    return list;
+}
+
+fn types2(a: ValueType, b: ValueType): ArrayList<ValueType> {
+    let mut list = ArrayList<ValueType>.empty();
+    list.add(a);
+    list.add(b);
+    return list;
+}

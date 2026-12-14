@@ -124,58 +124,133 @@ fn parameter(
 // Types
 // ---------------------------------------------------------------------------
 
+/// A type. An arrow is right associative, and it binds looser than application:
+/// `List File -> Bool` is a function from a list of files.
 fn typeExpression(
     tokens: ArrayList<Token>,
     position: &Array<Int>,
     errors: &ArrayList<ParseError>
 ): TypeRef {
-    let from = atomicType(tokens, position, errors);
+    if (kindAt(tokens, position) is TokenKind.LeftParen) {
+        return parenthesizedType(tokens, position, errors);
+    }
+    let from = typeApplication(tokens, position, errors);
     if (kindAt(tokens, position) is TokenKind.Arrow) {
         advance(tokens, position);
-        let to = typeExpression(tokens, position, errors);
-        return TypeRef.FunctionType(from, to);
+        let mut params = ArrayList<TypeRef>.empty();
+        params.add(from);
+        let result = typeExpression(tokens, position, errors);
+        return TypeRef.FunctionType(params, result);
     }
     return from;
 }
 
-fn atomicType(
+/// `(a)` groups one type. `(b, a) -> c` and `(a) -> b` state a function type.
+fn parenthesizedType(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TypeRef {
+    advance(tokens, position);
+    let mut params = ArrayList<TypeRef>.empty();
+    params.add(typeExpression(tokens, position, errors));
+    let mut listed = false;
+    while (kindAt(tokens, position) is TokenKind.Comma) {
+        advance(tokens, position);
+        params.add(typeExpression(tokens, position, errors));
+        listed = true;
+    }
+    expect(tokens, position, TokenKind.RightParen(), errors);
+    if (listed or kindAt(tokens, position) is TokenKind.Arrow) {
+        expect(tokens, position, TokenKind.Arrow(), errors);
+        let result = typeExpression(tokens, position, errors);
+        return TypeRef.FunctionType(params, result);
+    }
+    return params.at(0).getOrElse(TypeRef.NamedType(""));
+}
+
+/// A type constructor and its arguments: `List File`, `Result Str FsError`.
+///
+/// An argument is one atomic type, so a nested application needs parentheses:
+/// `List (List File)`. Application binds tighter than the arrow.
+fn typeApplication(
     tokens: ArrayList<Token>,
     position: &Array<Int>,
     errors: &ArrayList<ParseError>
 ): TypeRef {
     if (kindAt(tokens, position) is TokenKind.LeftBrace) {
-        advance(tokens, position);
-        let mut fields = ArrayList<FieldType>.empty();
-        if (kindAt(tokens, position) is not TokenKind.RightBrace) {
-            fields.add(fieldType(tokens, position, errors));
-            while (kindAt(tokens, position) is TokenKind.Comma) {
-                advance(tokens, position);
-                fields.add(fieldType(tokens, position, errors));
-            }
-        }
-        expect(tokens, position, TokenKind.RightBrace(), errors);
-        return TypeRef.RecordType(fields);
+        return recordType(tokens, position, errors);
+    }
+    if (kindAt(tokens, position) is TokenKind.LeftParen) {
+        return parenthesizedType(tokens, position, errors);
     }
 
-    let nameToken = expectName(tokens, position, errors);
-    let mut name = nameToken.text;
+    let name = typeName(tokens, position, errors);
+    let mut args = ArrayList<TypeRef>.empty();
+    let mut running = true;
+    while (running) {
+        if (startsTypeAtom(kindAt(tokens, position))) {
+            let before = position[0];
+            args.add(typeAtom(tokens, position, errors));
+            if (position[0] == before) running = false;
+        } else {
+            running = false;
+        }
+    }
+    if (args.size > 0) return TypeRef.GenericType(name, args);
+    return TypeRef.NamedType(name);
+}
+
+/// One type argument: a name, a record type, or a parenthesized type.
+fn typeAtom(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TypeRef {
+    if (kindAt(tokens, position) is TokenKind.LeftBrace) {
+        return recordType(tokens, position, errors);
+    }
+    if (kindAt(tokens, position) is TokenKind.LeftParen) {
+        return parenthesizedType(tokens, position, errors);
+    }
+    return TypeRef.NamedType(typeName(tokens, position, errors));
+}
+
+fn startsTypeAtom(kind: TokenKind): Boolean =
+       kind is TokenKind.Identifier
+    or kind is TokenKind.LeftParen
+    or kind is TokenKind.LeftBrace;
+
+/// A name with zero or more dots. In a type, a dot and its field are one name.
+fn typeName(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): String {
+    let mut name = expectName(tokens, position, errors).text;
     while (kindAt(tokens, position) is TokenKind.Dot) {
         advance(tokens, position);
         name = name + "." + expectName(tokens, position, errors).text;
     }
+    return name;
+}
 
-    if (kindAt(tokens, position) is TokenKind.Less) {
-        advance(tokens, position);
-        let mut args = ArrayList<TypeRef>.empty();
-        args.add(typeExpression(tokens, position, errors));
+fn recordType(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TypeRef {
+    advance(tokens, position);
+    let mut fields = ArrayList<FieldType>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightBrace) {
+        fields.add(fieldType(tokens, position, errors));
         while (kindAt(tokens, position) is TokenKind.Comma) {
             advance(tokens, position);
-            args.add(typeExpression(tokens, position, errors));
+            fields.add(fieldType(tokens, position, errors));
         }
-        expect(tokens, position, TokenKind.Greater(), errors);
-        return TypeRef.GenericType(name, args);
     }
-    return TypeRef.NamedType(name);
+    expect(tokens, position, TokenKind.RightBrace(), errors);
+    return TypeRef.RecordType(fields);
 }
 
 fn fieldType(

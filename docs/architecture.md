@@ -94,13 +94,21 @@ The analyzer does three jobs, in this order:
    the paths where they are known. The result is stored in the catalog entry, so `show`
    can say that a script deletes files before a user runs it.
 
+### The checked tree
+
+The analyzer does not annotate the syntax tree. A syntax node is an immutable value with
+no identity, so it cannot carry a note, and a side table keyed by a node would not work.
+The analyzer builds a second tree with the same shape, and each of its nodes holds the
+source node, the resolved type, and its reference: a param, a def, a local, or a
+built-in step. The interpreter reads the checked tree and never looks a name up again.
+
 ### Type checking
 
 - A `def` states its argument types and its result type. The analyzer checks the body
   against them. It does not infer them, for now.
 - A binding infers its type from its value.
 - The built-in steps have generic signatures, such as
-  `map: ((A) -> B, List<A>) -> List<B>`. The analyzer fills in `A` and `B` at each call
+  `map: (List a, a -> b) -> List b`. The analyzer fills in `a` and `b` at each call
   site. This monomorphized form is the starting point.
 - Full Hindley-Milner inference comes later, and only if a real script needs it.
 
