@@ -1,6 +1,7 @@
 # Architecture
 
-One program holds every part of Juno. The program has five stages and one command line.
+One program holds every part of Juno. The program has five implemented stages. The
+catalog and command line sit on top of them and are planned.
 
 ## The pipeline
 
@@ -19,12 +20,13 @@ source -> scanner -> parser -> analyzer -> interpreter -> action plan -> executo
 Each stage reports its own errors with the line and column of the source text. A stage
 stops when it finds an error, so a later stage receives valid input only.
 
-## Why all four stages ship together
+## Why all five stages ship together
 
 - **No user build step.** The program scans and parses when the user runs a script.
 - **Early errors.** The analyzer catches a broken script before it touches a file. A
   script that deletes files must not fail halfway because of a typo.
-- **One version.** The language, the runtime, and the catalog cannot get out of step.
+- **One version.** The language, the runtime, and the catalog are meant to ship together,
+  so they cannot get out of step.
 
 ## The plan
 
@@ -71,32 +73,40 @@ involved. `now()` reads the clock in the same way.
 The Zeron standard library reports whether a path exists and whether it is a directory, but
 it does not report a file's name, extension, size, or modification time. The interpreter
 needs all four for a `File` value, and the executor needs copy and move. It gets them
-through one facade, `juno.host.HostFiles`, declared in
-`src/juno/host/host_files.zn` and implemented by the tiny Java class
-`java/juno/host/HostFiles.java`.
+through `juno.host.HostFiles`, declared in `src/juno/host/host_files.zn` and implemented
+by the tiny Java class `java/juno/host/HostFiles.java`.
 
-The facade is the only Java surface the program trusts. It has eight static methods, maps
-`IOException` to `IoFailure`, and is called without `unsafe`. The alternative, a direct
-`unsafe` Java call, would hide the host boundary and make every file operation an unchecked
-exception. The facade keeps that boundary named, typed, and small.
+The catalog also needs terminal detection and a content hash. Those live in a second
+facade, `juno.host.HostRuntime`, declared in `src/juno/host/host_runtime.zn` and
+implemented by `java/juno/host/HostRuntime.java`.
+
+The facades are the only Java surface the program trusts. `HostFiles` has ten static
+methods: file facts, copy and move, replace variants, and a mapped-exception
+description. `HostRuntime` has two: `interactive` and `sha256`. `HostFiles` maps
+`IOException` to `IoFailure`; `HostRuntime` has no fallible operation. Both are called
+without `unsafe`. The alternative, a direct `unsafe` Java call, would hide the host
+boundary and make every file operation an unchecked exception. The facades keep that
+boundary named, typed, and small.
 
 Zeron does not compile Java sources. `[dependencies].java-sources` only tells the language
-server where to navigate, so the facade class must be compiled to `java/classes` before
+server where to navigate, so the facade classes must be compiled to `java/classes` before
 `zeron build` or `zeron test`. That separate `javac` step is the one weak part of Zeron's
-build process for this project; the README gives the command.
+build process for this project. Zeron's manifest has no pre-build hook, so `build.ps1` and
+`build.sh` compile the facades and then forward to `zeron`; the README gives the commands.
 
 ## Order and conflicts
 
 - Plan entries keep evaluation order.
-- The analyzer rejects a script that reads a path that an earlier step writes or
+- The planned analyzer rejects a script that reads a path that an earlier step writes or
   deletes. A read sees the disk as it was at the start, so the order would be a lie.
-- The analyzer rejects a write followed by a move of one path, and two deletions of one
-  path.
-- The analyzer can only do this when it can prove the path. When a path is unknown, the
-  check is skipped, and the effect summary marks the path as unknown.
+- The planned analyzer rejects a write followed by a move of one path, and two deletions
+  of one path.
+- The planned analyzer can only do this when it can prove the path. When a path is
+  unknown, the check is skipped, and the effect summary marks the path as unknown.
 
-These checks need the order of the plan, and the plan is a product of the interpreter. So
-this check waits for that stage. The effect summary does not wait for it.
+These checks are not implemented yet. The analyzer currently infers effects but does not
+reject plan order. The plan order is available now, so the checks no longer wait for
+another stage.
 
 ## Failure
 
@@ -113,8 +123,8 @@ The analyzer does three jobs, in this order:
 1. **Name resolution.** Each name points to one declaration, and each use is in scope.
 2. **Type checking.** As simple as possible. See below.
 3. **Effect inference.** Collects the reads, writes, deletes, moves, and clock reads, and
-   the paths where they are known. The result is stored in the catalog entry, so `show`
-   can say that a script deletes files before a user runs it.
+   the paths where they are known. The result will be stored in the catalog entry, so
+   `show` can say that a script deletes files before a user runs it.
 
 ### The checked tree
 
@@ -187,12 +197,15 @@ footprint for the script and one for each def.
 
 | Footprint | Source | Use |
 | --- | --- | --- |
-| Declared | The analyzer, before a run | The warning that `list` and `show` display. |
-| Observed | The last run: the plan entries and the read log | The facts. |
+| Declared | The analyzer, before a run | The warning that planned `list` and `show` display. |
+| Observed (planned) | The last run: the plan entries and the read log | The facts. |
 
-The declared footprint can be partial. The observed footprint is exact but old.
+The declared footprint can be partial. Observed tracking, when it lands, will be exact but
+old.
 
 ## Command line
+
+The command line is planned. The table gives the intended commands.
 
 | Command | Job |
 | --- | --- |
@@ -200,25 +213,28 @@ The declared footprint can be partial. The observed footprint is exact but old.
 | `juno show <name>` | Print one script: header, typed signature, both footprints, source. |
 | `juno run <name> [args]` | Run a registered script. |
 | `juno run <name> [args] --dry-run` | Print the plan and change nothing. |
-| `juno run <name>@<hash> [args]` | Run one stored version. |
+| `juno run <name> [args] --yes` | Run without the confirmation prompt. |
 | `juno add <path>` | Check and register a script. |
 | `juno check <path>` | Scan, parse, and analyze a script without running it. |
 | `juno verify` | Check every registered script. |
-| `juno remove <name>` | Unregister a script. The stored source stays. |
+| `juno remove <name>` | Unregister a script and move its source to `removed/`. |
+
+`juno run <name>@<hash>` waits for stored versions and is not part of the first slice.
 
 See [catalog.md](catalog.md) for what the commands read and write.
 
-## Planned source layout
+## Source layout
 
 ```text
 src/
-  juno.zn            entry point and command line
+  juno.zn            entry point (placeholder until the command line lands)
   scan/              scanner
   parse/             parser and syntax tree
   analyze/           names, types, and effects
   interpret/         interpreter, snapshot reads, and the plan
   execute/           plan executor
-  catalog/           script storage and lookup
+  juno/host/         Zeron declarations for the Java facades
+  catalog/           planned script storage
 docs/                design documents
 ```
 
@@ -226,15 +242,17 @@ The layout follows the stages, so a change stays in one folder.
 
 ## Decisions for the first version
 
+Items marked planned are not implemented yet.
+
 | Question | Decision |
 | --- | --- |
-| Entry point | `main` reads the command word, then calls one function for each command. |
+| Entry point (planned) | `main` reads the command word, then calls one function for each command. |
 | Built-ins | A fixed set of steps that belongs to the language. The analyzer knows each signature and each effect. A script cannot add a new built-in step. |
 | Script cache | None. Juno checks a script on each run. A short script is cheap to check. |
 | Recursion | 128 nested calls, then an error. |
 | Snapshot reads | 100,000 per run, then an error that names the step. |
-| Output | 10,000 lines from one step, then an error. |
-| Plan preview | One line per entry, with the source position: `1  delete  ./a.log  (clean_logs.juno:9:5)`. |
+| Output (planned) | 10,000 lines from one step, then an error. |
+| Plan preview (planned) | One line per entry, with the source position: `1  delete  ./a.log  (clean_logs.juno:9:5)`. |
 
 The limits are constants in the program. Make one a setting only when a user asks.
 
@@ -242,4 +260,4 @@ The limits are constants in the program. Make one a setting only when a user ask
 
 Not in the first version: a script cache, a step defined in a script, modules, a setting
 for each limit, a plan preview of more than one line per entry, and the path conflict
-checks, which need the plan order.
+checks.

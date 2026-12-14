@@ -1,0 +1,7 @@
+package analyze;
+
+/// The version of the analyzer's saved facts, such as the declared footprint.
+///
+/// A stored badge carries this number. When it differs from the running program, the
+/// catalog marks the badge as old until a fresh check or run rewrites it.
+public fn analyzerVersion(): Int = 1;

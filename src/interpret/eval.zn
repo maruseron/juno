@@ -57,18 +57,37 @@ public fn errorText(outcome: RunOutcome): String {
 /// The param defaults fill the script scope, then the action runs. A snapshot read happens
 /// at once. A step that changes a file adds one entry to the plan, and nothing on the disk
 /// changes.
-public fn run(script: CheckedScript): RunOutcome performs IoFailure, DisposeFailure {
+public fn run(script: CheckedScript): RunOutcome performs IoFailure, DisposeFailure =
+    runWith(script, ArrayList<NamedValue>.empty());
+
+/// Runs a checked script with values that replace param defaults by name.
+///
+/// The caller is responsible for supplying a value of the param's type. A param with no
+/// supplied value evaluates its default as `run` does.
+public fn runWith(script: CheckedScript, supplied: ArrayList<NamedValue>): RunOutcome
+    performs IoFailure, DisposeFailure {
     let mut errors: &ArrayList<RunError> = ArrayList<RunError>.empty();
     let mut counters: &Array<Int> = [0, 0];
     let mut plan: &ArrayList<PlanEntry> = ArrayList<PlanEntry>.empty();
     let mut global = ArrayList<NamedValue>.empty();
     let program = Program.new(script, global);
     for (let item in script.params) {
-        let value = evaluate(item.value, global, program, counters, plan, errors);
+        let value =
+            match (suppliedValue(supplied, item.name)) {
+                case Option.Some(found) -> found;
+                case Option.None() -> evaluate(item.value, global, program, counters, plan, errors);
+            };
         global.add(NamedValue.new(item.name, value));
     }
     let value = evaluate(script.action, global, program, counters, plan, errors);
     return RunOutcome.new(value, copyPlan(plan), counters[0], copyErrors(errors));
+}
+
+fn suppliedValue(values: ArrayList<NamedValue>, name: String): Option<Value> {
+    for (let item in values) {
+        if (item.name == name) return Option.Some(item.value);
+    }
+    return Option<Value>.None();
 }
 
 fn copyPlan(plan: &ArrayList<PlanEntry>): ArrayList<PlanEntry> {

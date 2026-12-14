@@ -3,6 +3,12 @@
 The catalog is the part of Juno that knows which scripts exist. It is why the program
 is not only an interpreter.
 
+## Status
+
+Planned, not implemented. This document is the design for the catalog and command-line
+slice. Until that slice lands, `src/juno.zn` is a placeholder and there is no `juno`
+command.
+
 ## Jobs
 
 - **Register.** A user adds a script once. Juno stores it and finds it later by name.
@@ -32,6 +38,8 @@ The name must be unique. The source and the facts sit side by side:
 catalog/
   clean_logs.juno        the source that runs
   clean_logs.meta        name, hash, description, params, footprints, analyzer version
+  removed/
+    clean_logs-<timestamp>.juno
 ```
 
 The `.meta` file is plain text, one `key: value` per line. A user can read it. When it is
@@ -65,7 +73,7 @@ already solves.
 
 | Command | What it does |
 | --- | --- |
-| `juno add <file>` | Scans, parses, and analyzes the script. Rejects it when it does not check. Copies it in and records the declared footprint. |
+| `juno add <file>` | Scans, parses, and analyzes the script. Rejects it when it does not check. Copies it in and records the declared footprint. An existing name is updated in place. |
 | `juno list` | Name, description, line count, params, and effect badges. |
 | `juno show <name>` | Header, typed signature, declared and observed footprint, and source. |
 | `juno run <name> [args]` | Checks the script again, runs it, and records the observed footprint. |
@@ -73,13 +81,14 @@ already solves.
 | `juno run <name>@<hash> [args]` | Runs one stored version. Later, not in the first slice. |
 | `juno check <path>` | Analyzes a script without running it. |
 | `juno verify` | Analyzes every registered script. |
-| `juno remove <name>` | Unregisters the name. The stored source stays. |
+| `juno remove <name>` | Unregisters the name and moves the source to `removed/`. The source is kept. |
 
 `run` analyzes again even when `add` accepted the script, because the language can
 change under a stored version. Analysis is cheap.
 
-`remove` unregisters and keeps the source. Deleting a user's script is a surprise, so
-`remove` does not delete it. A separate command can, if the project wants one.
+`remove` unregisters the name and moves the source into `removed/` inside the catalog.
+Deleting a user's script is a surprise, so `remove` never deletes it. A separate command
+can, if the project wants one.
 
 ## Effect badges
 

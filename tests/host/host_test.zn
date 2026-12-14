@@ -1,0 +1,89 @@
+package host;
+
+import java.lang.System;
+
+import juno.host.HostFiles;
+import juno.host.HostRuntime;
+
+import zeron.fs.Path;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+@ Test public fn hashesTextWithSha256(): Unit performs TestFailure {
+    assertEquals(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        HostRuntime.sha256("")
+    );
+    assertEquals(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        HostRuntime.sha256("abc")
+    );
+    assertEquals(64, HostRuntime.sha256("hello").length());
+}
+
+@ Test public fn copiesAndMovesOverAnExistingFile(): Unit performs TestFailure {
+    let dir = scratchDirectory("replace");
+    createDirectory(dir);
+    let first = Path.from(dir).resolve("first.txt").toString();
+    let second = Path.from(dir).resolve("second.txt").toString();
+    let moved = Path.from(dir).resolve("moved.txt").toString();
+    write(first, "first");
+    write(second, "second");
+    copyOver(first, second);
+    assertEquals("first", read(second));
+    moveOver(second, moved);
+    assertTrue(Path.from(moved).exists(), "the target was created");
+    assertEquals("first", read(moved));
+    assertFalse(Path.from(second).exists(), "the source was moved");
+    remove(first);
+    remove(moved);
+    remove(dir);
+}
+
+fn write(path: String, text: String): Unit =
+    handle (writeText(Path.from(path), text)) with {
+        case IoFailure.cause(cause) ->();
+        case DisposeFailure ->();
+    };
+
+fn copyOver(from: String, to: String): Unit =
+    handle (HostFiles.copyReplace(from, to)) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn moveOver(from: String, to: String): Unit =
+    handle (HostFiles.moveReplace(from, to)) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn read(path: String): String =
+    handle (readText(Path.from(path))) with {
+        case IoFailure.cause(cause) -> "<missing>";
+    };
+
+fn createDirectory(path: String): Unit =
+    handle (Path.from(path).createDirectory()) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn remove(path: String): Unit =
+    handle (deletePath(path)) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn deletePath(path: String): Unit performs IoFailure {
+    Path.from(path).deleteIfExists();
+}
+
+fn scratchDirectory(label: String): String {
+    let base = System.getProperty("java.io.tmpdir") ?? ".";
+    let name = "juno-host-" + label + "-" + System.nanoTime().toString();
+    return Path.from(base).resolve(name).toString();
+}

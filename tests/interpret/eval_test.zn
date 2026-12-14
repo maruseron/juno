@@ -48,6 +48,15 @@ public fn runsArithmeticAndPrecedence(): Unit performs TestFailure {
 }
 
 @Test
+public fn runsWithSuppliedParamValues(): Unit performs TestFailure {
+    let overrides = ArrayList<NamedValue>.empty();
+    overrides.add(NamedValue.new("n", Value.IntValue(7)));
+    let outcome = runScriptWith("script t \"d\"\nparam n: Int = 2\n\nn + 1\n", overrides);
+    noErrors(outcome);
+    assertEquals("8", show(outcome.value));
+}
+
+@Test
 public fn runsIfAndLet(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nlet x = 3 in if x > 2 then x * 10 else 0\n");
     noErrors(outcome);
@@ -161,16 +170,20 @@ public fn reportsAMissingFolder(): Unit performs TestFailure {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-fn runScript(text: String): RunOutcome performs TestFailure {
+fn runScript(text: String): RunOutcome performs TestFailure =
+    runScriptWith(text, ArrayList<NamedValue>.empty());
+
+fn runScriptWith(text: String, overrides: ArrayList<NamedValue>): RunOutcome performs TestFailure {
     let outcome = checked(text);
     assertFalse(failed(outcome), problem(outcome));
-    return execute(scriptOf(outcome));
+    return executeWith(scriptOf(outcome), overrides);
 }
 
 /// Converts a host effect into an error the test can report, so a broken facade fails a
 /// test instead of escaping through the test runner.
-fn execute(script: CheckedScript): RunOutcome performs TestFailure =
-    handle (run(script)) with {
+fn executeWith(script: CheckedScript, overrides: ArrayList<NamedValue>): RunOutcome
+    performs TestFailure =
+    handle (runWith(script, overrides)) with {
         case Effect -> failedRun("the interpreter raised a host effect");
     };
 

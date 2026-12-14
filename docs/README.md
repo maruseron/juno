@@ -4,10 +4,10 @@ This folder holds the design of Juno. Each document has one job.
 
 | Document | Contents |
 | --- | --- |
-| [language.md](language.md) | What the language is for, its planned surface, and the open questions. |
-| [grammar.ebnf](grammar.ebnf) | Tentative grammar in ISO/IEC 14977 EBNF. |
-| [architecture.md](architecture.md) | The scanner, parser, analyzer, interpreter, and the command line. |
-| [catalog.md](catalog.md) | How scripts are stored, listed, inspected, and run. |
+| [language.md](language.md) | What the language is for, its surface, its implementation status, and its deferred scope. |
+| [grammar.ebnf](grammar.ebnf) | The grammar the parser implements, in ISO/IEC 14977 EBNF. |
+| [architecture.md](architecture.md) | The implemented pipeline, the plan, the host boundary, and the planned command line. |
+| [catalog.md](catalog.md) | The planned catalog: how scripts will be stored, listed, inspected, and run. |
 
 ## Rules for these documents
 

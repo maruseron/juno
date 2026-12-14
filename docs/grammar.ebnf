@@ -8,10 +8,10 @@
    token kinds: IDENTIFIER, INT, FLOAT, STRING, NEWLINE, EOF. `qualifiedName` is source
    syntax, not a token kind.
 
-   Status: settled for the first version. This grammar follows one example script and the
-   stated motivation: Haskell and OCaml in spirit, argument lists instead of currying,
-   pipelines as the main shape. It is not yet checked against a parser. A change needs an
-   edit here first.
+   Status: this grammar describes the first version and matches the implemented parser.
+   It follows one example script and the stated motivation: Haskell and OCaml in spirit,
+   argument lists instead of currying, pipelines as the main shape. A change needs an edit
+   here first.
 
    Whitespace and line breaks:
    - Spaces and tabs separate tokens. They are not part of the grammar.

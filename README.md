@@ -4,9 +4,9 @@ Juno is a small scripting language for file system work. You write short scripts
 move, rename, copy, read, and check files. You can also write logic on top of that work:
 conditions, loops over file lists, and small transformations.
 
-One program is the whole toolchain and the whole library. It contains the scanner, the
-parser, the analyzer, and the interpreter. It also keeps a catalog of your scripts, so
-you can list them, inspect them, and run them from one place.
+One program holds the whole toolchain and the language runtime. The current build contains
+the scanner, parser, analyzer, interpreter, and executor. The catalog and command-line
+front end, which will store, list, inspect, and run scripts, are the next slice.
 
 Juno is written in Zeron.
 
@@ -24,52 +24,65 @@ Juno is written in Zeron.
    change. Work is a chain of steps that pass a value from one step to the next. The
    shape of a script should show its data flow.
 
-## Planned parts
+## Parts
 
 | Part | Job | Status |
 | --- | --- | --- |
-| Scanner | Turns source text into tokens. | Planned |
-| Parser | Turns tokens into a syntax tree. | Planned |
-| Analyzer | Checks names, types, and effects before a script runs. | Planned |
-| Interpreter | Builds a plan of file changes from the syntax tree. | Planned |
-| Executor | Runs the plan against the disk. | Planned |
+| Scanner | Turns source text into tokens. | Implemented |
+| Parser | Turns tokens into a syntax tree. | Implemented |
+| Analyzer | Checks names, types, and effects before a script runs. | Implemented |
+| Interpreter | Evaluates a checked script and builds a plan of file changes. | Implemented |
+| Executor | Runs the plan against the disk. | Implemented |
+| Host facades | Tiny Java bridge for host file facts, copy/move, hashing, and terminal detection. | Implemented |
 | Catalog | Stores, lists, inspects, and runs scripts. | Planned |
-| Command line | The user's entry point to the catalog and the interpreter. | Planned |
+| Command line | Reads command-line arguments and dispatches catalog commands. | Planned |
+
+The planned path-conflict checks in the analyzer are not implemented yet.
 
 ## Status
 
-Design stage. The repository holds documentation only, and the first version is defined
-but not written. The syntax is settled for that version and can still change. See
-[docs/language.md](docs/language.md) for what the first version has, and what waits.
+Working prototype. The five-stage language pipeline and the plan executor are implemented
+and tested. The catalog and command-line front end are not built yet, so there is no
+`juno` command and `src/juno.zn` is still a placeholder entry point.
 
 ## Documents
 
 - [docs/](docs/README.md) - index of all documentation.
-- [docs/language.md](docs/language.md) - language goals, planned surface, open questions.
-- [docs/architecture.md](docs/architecture.md) - the stages, the plan, and the command line.
-- [docs/catalog.md](docs/catalog.md) - how scripts are stored, found, and run.
+- [docs/language.md](docs/language.md) - language goals, the implemented surface, and deferred scope.
+- [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the planned command line.
+- [docs/catalog.md](docs/catalog.md) - the planned catalog: how scripts are stored, found, and run.
 
 ## Build
 
 The project uses Zeron 0.11.0 and needs JDK 25 or later.
 
 The interpreter needs four file facts that the Zeron standard library does not expose:
-name, extension, size, and modification time. The executor needs copy and move. Both get
-them through one small Java facade,
-`java/juno/host/HostFiles.java`, declared to Zeron in
-`src/juno/host/host_files.zn`. Zeron does not compile Java sources: `java-sources` only
-attaches them for editor navigation, so compile the facade before building the project.
+name, extension, size, and modification time. The executor needs copy and move. The catalog
+needs session facts and content hashing. They get them through small Java facades in
+`java/juno/host/`, declared to Zeron in `src/juno/host/`.
+
+Zeron does not compile Java sources, and its manifest has no pre-build hook.
+`java-sources` only attaches them for editor navigation. Run the wrapper script for the
+platform; it compiles the facades and then forwards to Zeron.
 
 ```sh
-javac -d java/classes java/juno/host/HostFiles.java
-zeron build   # compile to dist/
-zeron run     # compile and launch
-zeron test    # compile and run the tests
+./build.ps1          # Windows PowerShell: compile facades, then zeron build
+./build.ps1 test     # compile facades, then zeron test
+./build.ps1 run      # compile facades, then zeron run
 ```
 
-This extra step is the known weak spot in Zeron's build process. The Java surface stays
-deliberately tiny so the step stays small, and the interpreter otherwise uses only Zeron
-and the standard library. The facade is called without `unsafe`; the interpreter never
-reaches a general Java API.
+```sh
+./build.sh           # POSIX: compile facades, then zeron build
+./build.sh test      # compile facades, then zeron test
+```
+
+With no arguments, each script runs `zeron build`. Any argument is passed through to
+`zeron`, so a command cannot skip the facade compile.
+
+Until the catalog lands, `zeron run` reaches the placeholder `main` and does nothing.
+
+The scripts keep the Java surface from falling behind: every Zeron command recompiles the
+tiny facades first. Juno code otherwise uses only Zeron and the standard library. The
+facades are called without `unsafe`; Juno never reaches a general Java API.
 
 The manifest is `zeron.toml`. The entry file is `src/juno.zn`.

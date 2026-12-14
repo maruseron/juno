@@ -1,5 +1,12 @@
 # Language
 
+## Status
+
+The scanner, parser, analyzer, interpreter, and executor are implemented. The catalog and
+command-line front end are not, so a user cannot yet register or run a script through Juno.
+The language surface below is the implemented first slice, except where a point is marked
+planned.
+
 ## Goal
 
 Juno is a small language for file system scripts. A script does general file system
@@ -19,9 +26,9 @@ Juno is the wrong tool.
   [architecture.md](architecture.md).
 - **No large standard library.** Juno grows only when a file system task needs it.
 
-## Planned surface
+## Surface
 
-These points follow from the motivation. They are the shape the language should take.
+These points follow from the motivation. They are the shape the language has.
 The [grammar](grammar.ebnf) writes down the syntax settled for the first version.
 
 - **Pure values.** A binding cannot change after it is made. A step produces a new value
@@ -69,7 +76,7 @@ Decided already:
   written conversion. This keeps `"a" + 1` out of the language and lets the analyzer
   see paths.
 - **`File` is a record.** It holds `path`, `name`, `ext`, `size`, `modified`, `kind`.
-  The grammar needs a record type and a record literal before this works. See
+  The language has the record type and record literal this needs. See
   [grammar.ebnf](grammar.ebnf).
 - **Two error types.** `Result a FsError` for a file step that can fail, and `Option a`
   for a value that may be missing. There is no nullable type.
@@ -81,10 +88,10 @@ Decided already:
   value, such as a count. When it changes something, it returns the result of the plan.
   Both cases are one shape.
 
-## First version
+## Implemented surface
 
-The first version is one slice from end to end: read a script, check it, build a plan,
-run it. These calls are settled for it.
+The implemented slice reads a script, checks it, builds a plan, and runs it. These calls
+are settled for it.
 
 - **Calls.** `f(x)` and `f x` are the same call.
 - **Conditionals.** `if cond then a else b` is an expression. Both branches return the
@@ -96,12 +103,13 @@ run it. These calls are settled for it.
   value, and `.size` reads a field.
 - **Loops.** There is no loop statement. `map`, `filter`, and `fold` iterate. `fold` is
   the general form.
-- **Params from the command line.** Each flag names a param: `--days 7` sets `days`. No
-  flag uses the default. No flag and no default is an error.
-- **Output.** `run` prints a value as text. A list prints one item per line. A record
-  prints one `field: value` per line.
+- **Params from the command line (planned).** Each flag names a param: `--days 7` sets
+  `days`. No flag uses the default. No flag and no default is an error.
+- **Output (planned).** `run` prints a value as text. A list prints one item per line. A
+  record prints one `field: value` per line.
 - **One script is one unit.** A script cannot call another script.
-- **File name.** A script is a `<name>.juno` file. The file name is the script name.
+- **File name (planned).** A script is a `<name>.juno` file. The file name is the script
+  name.
 
 ### Built-in steps
 

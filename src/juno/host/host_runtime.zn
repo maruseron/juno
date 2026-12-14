@@ -1,0 +1,14 @@
+package juno.host;
+
+/// The small Java facade for session facts and content hashing that the Zeron standard
+/// library does not expose.
+///
+/// `java/juno/host/HostRuntime.java` implements it. Keep this surface tiny: every method
+/// here is a promise that the program depends on, and every promise costs a reason for
+/// the project to leave Zeron.
+public external class HostRuntime = "juno.host.HostRuntime" {
+    /// True when an attached terminal can answer a prompt.
+    public static interactive(): Boolean;
+    /// The SHA-256 of the UTF-8 text as lowercase hex.
+    public static sha256(text: String): String;
+}

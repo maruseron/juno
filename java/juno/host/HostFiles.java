@@ -3,6 +3,7 @@ package juno.host;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 /**
  * The host facts and file operations that Juno needs and the Zeron standard library does
@@ -45,6 +46,14 @@ public final class HostFiles {
 
     public static void move(String from, String to) throws IOException {
         Files.move(Path.of(from), Path.of(to));
+    }
+
+    public static void copyReplace(String from, String to) throws IOException {
+        Files.copy(Path.of(from), Path.of(to), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    public static void moveReplace(String from, String to) throws IOException {
+        Files.move(Path.of(from), Path.of(to), StandardCopyOption.REPLACE_EXISTING);
     }
 
     /**
