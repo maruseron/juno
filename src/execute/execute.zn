@@ -1,0 +1,117 @@
+package execute;
+
+import analyze.Spot;
+
+import interpret.PlanChange;
+import interpret.PlanEntry;
+
+import juno.host.HostFiles;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+
+/// One step that could not finish.
+public type ExecError =(message: String, line: Int, column: Int);
+
+/// What happened when the plan ran.
+///
+/// `ran` holds the steps that finished. `failure` is the first step that did not. `skipped`
+/// holds that step and every step after it, in plan order.
+public type ExecOutcome =(
+    ran: ArrayList<PlanEntry>,
+    failure: Option<ExecError>,
+    skipped: ArrayList<PlanEntry>
+);
+
+/// Runs a plan against the disk, in order, and stops at the first failing step.
+///
+/// The plan is not a transaction. A step that finished stays finished when a later step
+/// fails.
+public fn execute(plan: ArrayList<PlanEntry>): ExecOutcome {
+    let ran = ArrayList<PlanEntry>.empty();
+    let skipped = ArrayList<PlanEntry>.empty();
+    let mut failure: Option<ExecError> = Option.None();
+    let mut stopped = false;
+    let mut index = 0;
+    while (index < plan.size) {
+        let entry =
+            plan.at(index).getOrElse(PlanEntry.new(Spot.new(0, 0), PlanChange.Delete("")));
+        if (stopped) {
+            skipped.add(entry);
+        } else {
+            let problem = attempt(entry);
+            if (hasProblem(problem)) {
+                stopped = true;
+                failure =
+                    Option.Some(
+                        ExecError.new(problemText(problem), entry.spot.line, entry.spot.column)
+                    );
+                skipped.add(entry);
+            } else {
+                ran.add(entry);
+            }
+        }
+        index = index + 1;
+    }
+    return ExecOutcome.new(ran, failure, skipped);
+}
+
+/// Runs one step. `Some` is a failure the caller reports; `None` is success.
+fn attempt(entry: PlanEntry): Option<String> =
+    handle (apply(entry.change)) with {
+        case IoFailure.cause(cause) -> Option.Some(causeText(cause));
+        case DisposeFailure -> Option.Some("the file could not be released");
+    };
+
+fn apply(change: PlanChange): Option<String> performs IoFailure, DisposeFailure =
+    match (change) {
+        case PlanChange.Write(path, text) -> writeChange(path, text);
+        case PlanChange.Copy(from, to) -> copyChange(from, to);
+        case PlanChange.Move(from, to) -> moveChange(from, to);
+        case PlanChange.Delete(path) -> deleteChange(path);
+    };
+
+fn writeChange(path: String, text: String): Option<String> performs IoFailure, DisposeFailure {
+    writeText(DiskPath.from(path), text);
+    return Option.None();
+}
+
+fn copyChange(from: String, to: String): Option<String> performs IoFailure {
+    HostFiles.copy(from, to);
+    return Option.None();
+}
+
+fn moveChange(from: String, to: String): Option<String> performs IoFailure {
+    HostFiles.move(from, to);
+    return Option.None();
+}
+
+fn deleteChange(path: String): Option<String> performs IoFailure {
+    if (DiskPath.from(path).deleteIfExists()) return Option.None();
+    return Option.Some("no such file: " + path);
+}
+
+fn causeText(cause: java.io.IOException): String = HostFiles.describe(cause);
+
+fn hasProblem(problem: Option<String>): Boolean =
+    match (problem) {
+        case Option.Some(message) -> true;
+        case Option.None() -> false;
+    };
+
+fn problemText(problem: Option<String>): String =
+    match (problem) {
+        case Option.Some(message) -> message;
+        case Option.None() -> "";
+    };
+
+/// The first failure as one line, or the empty text when every step ran.
+public fn failureText(outcome: ExecOutcome): String =
+    match (outcome.failure) {
+        case Option.Some(problem) -> problem.message
+            + " (" + problem.line.toString() + ":" + problem.column.toString() + ")";
+        case Option.None() -> "";
+    };

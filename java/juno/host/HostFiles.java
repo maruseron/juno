@@ -5,9 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * The host facts that Juno's interpreter needs and the Zeron standard library does not
- * expose. This class is deliberately tiny and static: it is the only Java surface the
- * interpreter touches, so the rest of Juno stays in Zeron.
+ * The host facts and file operations that Juno needs and the Zeron standard library does
+ * not expose. This class is deliberately tiny and static: it is the only Java surface the
+ * interpreter and executor touch, so the rest of Juno stays in Zeron.
  */
 public final class HostFiles {
     private HostFiles() {
@@ -37,5 +37,23 @@ public final class HostFiles {
 
     public static boolean isDirectory(String path) {
         return Files.isDirectory(Path.of(path));
+    }
+
+    public static void copy(String from, String to) throws IOException {
+        Files.copy(Path.of(from), Path.of(to));
+    }
+
+    public static void move(String from, String to) throws IOException {
+        Files.move(Path.of(from), Path.of(to));
+    }
+
+    /**
+     * Explains a host exception for the executor's report. Takes Object because Zeron's
+     * facade overload check rejects an exception-typed argument; non-throwables fall back
+     * to a generic message.
+     */
+    public static String describe(Object cause) {
+        String message = cause instanceof Throwable throwable ? throwable.getMessage() : null;
+        return message == null || message.isEmpty() ? "host I/O failure" : message;
     }
 }

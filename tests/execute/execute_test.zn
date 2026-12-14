@@ -1,0 +1,129 @@
+package execute;
+
+import analyze.Spot;
+
+import interpret.PlanChange;
+import interpret.PlanEntry;
+
+import java.lang.System;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertContains;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+// ---------------------------------------------------------------------------
+// Running a plan
+// ---------------------------------------------------------------------------
+@ Test public fn runsEveryStepInOrder(): Unit performs TestFailure {
+    let dir = scratchDirectory("order");
+    createDirectory(dir);
+    let a = pathIn(dir, "a.txt");
+    let b = pathIn(dir, "b.txt");
+    let c = pathIn(dir, "c.txt");
+    let plan = ArrayList<PlanEntry>.empty();
+    plan.add(PlanEntry.new(Spot.new(1, 1), PlanChange.Write(a, "hello")));
+    plan.add(PlanEntry.new(Spot.new(2, 1), PlanChange.Copy(a, b)));
+    plan.add(PlanEntry.new(Spot.new(3, 1), PlanChange.Move(b, c)));
+    plan.add(PlanEntry.new(Spot.new(4, 1), PlanChange.Delete(a)));
+    let outcome = execute(plan);
+    assertEquals(4, outcome.ran.size, "every step ran");
+    assertEquals(0, outcome.skipped.size);
+    assertNoFailure(outcome);
+    assertFalse(Path.from(a).exists(), "the write was deleted");
+    assertFalse(Path.from(b).exists(), "the copy was moved");
+    assertEquals("hello", textIn(c));
+    removePath(c);
+    removePath(dir);
+}
+
+@ Test public fn stopsAtTheFirstFailure(): Unit performs TestFailure {
+    let dir = scratchDirectory("stop");
+    createDirectory(dir);
+    let a = pathIn(dir, "a.txt");
+    let missing = pathIn(dir, "missing.txt");
+    let plan = ArrayList<PlanEntry>.empty();
+    plan.add(PlanEntry.new(Spot.new(1, 1), PlanChange.Write(a, "first")));
+    plan.add(PlanEntry.new(Spot.new(2, 1), PlanChange.Delete(missing)));
+    plan.add(PlanEntry.new(Spot.new(3, 1), PlanChange.Write(a, "second")));
+    let outcome = execute(plan);
+    assertEquals(1, outcome.ran.size, "only the first step ran");
+    assertEquals(2, outcome.skipped.size, "the failed step and the one after it were skipped");
+    assertTrue(hasFailure(outcome), "the delete had no target");
+    assertEquals("first", textIn(a), "the later write did not run");
+    assertContains(failureText(outcome), "no such file");
+    assertContains(failureText(outcome), "(2:1)");
+    removePath(a);
+    removePath(dir);
+}
+
+@ Test public fn reportsAHostFailureAtItsSpot(): Unit performs TestFailure {
+    let dir = scratchDirectory("host");
+    createDirectory(dir);
+    let missingFolder = pathIn(dir, "gone");
+    let target = Path.from(missingFolder).resolve("a.txt").toString();
+    let plan = ArrayList<PlanEntry>.empty();
+    plan.add(PlanEntry.new(Spot.new(7, 4), PlanChange.Write(target, "text")));
+    let outcome = execute(plan);
+    assertEquals(0, outcome.ran.size);
+    assertEquals(1, outcome.skipped.size);
+    assertTrue(hasFailure(outcome), "writing under a missing folder must fail");
+    assertContains(failureText(outcome), "(7:4)");
+    assertFalse(Path.from(target).exists(), "the failed write left a file");
+    removePath(dir);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+fn assertNoFailure(outcome: ExecOutcome): Unit performs TestFailure =
+    assertFalse(hasFailure(outcome), failureText(outcome));
+
+fn hasFailure(outcome: ExecOutcome): Boolean =
+    match (outcome.failure) {
+        case Option.Some(problem) -> true;
+        case Option.None() -> false;
+    };
+
+fn textIn(path: String): String =
+    match (tryText(path)) {
+        case Option.Some(text) -> text;
+        case Option.None() -> "<missing>";
+    };
+
+fn tryText(path: String): Option<String> =
+    handle (Option.Some(readText(Path.from(path)))) with {
+        case IoFailure.cause(cause) -> Option.None<String>();
+    };
+
+fn createDirectory(path: String): Unit =
+    handle (makeDirectory(path)) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn makeDirectory(path: String): Unit performs IoFailure {
+    Path.from(path).createDirectory();
+}
+
+fn removePath(path: String): Unit =
+    handle (deletePath(path)) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn deletePath(path: String): Unit performs IoFailure {
+    Path.from(path).deleteIfExists();
+}
+
+fn pathIn(dir: String, name: String): String = Path.from(dir).resolve(name).toString();
+
+fn scratchDirectory(label: String): String {
+    let base = System.getProperty("java.io.tmpdir") ?? ".";
+    let name = "juno-exec-" + label + "-" + System.nanoTime().toString();
+    return Path.from(base).resolve(name).toString();
+}

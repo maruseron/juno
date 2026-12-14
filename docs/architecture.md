@@ -70,13 +70,14 @@ involved. `now()` reads the clock in the same way.
 
 The Zeron standard library reports whether a path exists and whether it is a directory, but
 it does not report a file's name, extension, size, or modification time. The interpreter
-needs all four for a `File` value. It gets them through one facade,
-`juno.host.HostFiles`, declared in `src/juno/host/host_files.zn` and implemented by the tiny
-Java class `java/juno/host/HostFiles.java`.
+needs all four for a `File` value, and the executor needs copy and move. It gets them
+through one facade, `juno.host.HostFiles`, declared in
+`src/juno/host/host_files.zn` and implemented by the tiny Java class
+`java/juno/host/HostFiles.java`.
 
-The facade is the only Java surface the interpreter trusts. It has five static methods, maps
+The facade is the only Java surface the program trusts. It has eight static methods, maps
 `IOException` to `IoFailure`, and is called without `unsafe`. The alternative, a direct
-`unsafe` Java call, would hide the host boundary and make every file read an unchecked
+`unsafe` Java call, would hide the host boundary and make every file operation an unchecked
 exception. The facade keeps that boundary named, typed, and small.
 
 Zeron does not compile Java sources. `[dependencies].java-sources` only tells the language

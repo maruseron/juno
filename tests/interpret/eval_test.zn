@@ -32,33 +32,38 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Values
 // ---------------------------------------------------------------------------
-@ Test public fn runsALiteral(): Unit performs TestFailure {
+@Test
+public fn runsALiteral(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\n42\n");
     noErrors(outcome);
     assertEquals("42", show(outcome.value));
     assertEquals(0, outcome.plan.size);
 }
 
-@ Test public fn runsArithmeticAndPrecedence(): Unit performs TestFailure {
+@Test
+public fn runsArithmeticAndPrecedence(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\nparam n: Int = 2\n\nn + 3 * 4\n");
     noErrors(outcome);
     assertEquals("14", show(outcome.value));
 }
 
-@ Test public fn runsIfAndLet(): Unit performs TestFailure {
+@Test
+public fn runsIfAndLet(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nlet x = 3 in if x > 2 then x * 10 else 0\n");
     noErrors(outcome);
     assertEquals("30", show(outcome.value));
 }
 
-@ Test public fn runsADefAndItsArguments(): Unit performs TestFailure {
+@Test
+public fn runsADefAndItsArguments(): Unit performs TestFailure {
     let outcome =
         runScript("script t \"d\"\n\ndef add(a: Int, b: Int) -> Int = a + b\n\nadd 1 2\n");
     noErrors(outcome);
     assertEquals("3", show(outcome.value));
 }
 
-@ Test public fn appliesLambdasThroughMapFilterAndFold(): Unit performs TestFailure {
+@Test
+public fn appliesLambdasThroughMapFilterAndFold(): Unit performs TestFailure {
     let outcome =
         runScript(
             "script t \"d\"\n\n"
@@ -68,7 +73,8 @@ import zeron.test.assertTrue;
     assertEquals("10", show(outcome.value));
 }
 
-@ Test public fn buildsARecordValue(): Unit performs TestFailure {
+@Test
+public fn buildsARecordValue(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\n{ size = 3, name = \"hi\" }\n");
     noErrors(outcome);
     assertEquals("{size=3 name=\"hi\"}", show(outcome.value));
@@ -94,7 +100,8 @@ public fn readsFileFactsThroughTheHostFacade(): Unit performs TestFailure {
 // ---------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------
-@ Test public fn recordsAWriteWithoutTouchingTheDisk(): Unit performs TestFailure {
+@Test
+public fn recordsAWriteWithoutTouchingTheDisk(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nwrite \"./out.txt\" \"hi\"\n");
     noErrors(outcome);
     assertEquals("()", show(outcome.value));
@@ -104,19 +111,22 @@ public fn readsFileFactsThroughTheHostFacade(): Unit performs TestFailure {
     assertEquals(3, entry.spot.line);
 }
 
-@ Test public fn recordsACopy(): Unit performs TestFailure {
+@Test
+public fn recordsACopy(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\ncopy \"./a\" \"./b\"\n");
     noErrors(outcome);
     assertEquals("copy ./a ./b", planText(outcome.plan));
 }
 
-@ Test public fn recordsAMove(): Unit performs TestFailure {
+@Test
+public fn recordsAMove(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nmove \"./a\" \"./b\"\n");
     noErrors(outcome);
     assertEquals("move ./a ./b", planText(outcome.plan));
 }
 
-@ Test public fn recordsADeleteFromAFilesList(): Unit performs TestFailure {
+@Test
+public fn recordsADeleteFromAFilesList(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nfiles \".\" |> map delete\n");
     noErrors(outcome);
     assertTrue(outcome.plan.size > 0, "the project directory holds files");
@@ -127,19 +137,22 @@ public fn readsFileFactsThroughTheHostFacade(): Unit performs TestFailure {
 // ---------------------------------------------------------------------------
 // Errors and limits
 // ---------------------------------------------------------------------------
-@ Test public fn reportsDivisionByZero(): Unit performs TestFailure {
+@Test
+public fn reportsDivisionByZero(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\n1 / 0\n");
     assertTrue(outcome.errors.size > 0, "division by zero is a run error");
     assertContains(errorText(outcome), "cannot divide by zero");
 }
 
-@ Test public fn stopsRunawayRecursion(): Unit performs TestFailure {
+@Test
+public fn stopsRunawayRecursion(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\ndef again(n: Int) -> Int = again n\n\nagain 0\n");
     assertTrue(outcome.errors.size > 0, "runaway recursion is a run error");
     assertContains(errorText(outcome), "too many nested calls");
 }
 
-@ Test public fn reportsAMissingFolder(): Unit performs TestFailure {
+@Test
+public fn reportsAMissingFolder(): Unit performs TestFailure {
     let outcome = runScript("script t \"d\"\n\nfiles \"./no such folder at all\"\n");
     assertTrue(outcome.errors.size > 0, "a missing folder is a run error");
     assertContains(errorText(outcome), "no such folder");

@@ -2,12 +2,12 @@ package juno.host;
 
 import zeron.io.IoFailure;
 
-/// The small Java facade that the interpreter trusts for file facts the Zeron standard
-/// library does not expose.
+/// The small Java facade that the interpreter and executor trust for file facts and file
+/// operations the Zeron standard library does not expose.
 ///
 /// `java/juno/host/HostFiles.java` implements it. Keep this surface tiny: every method
-/// here is a promise that the interpreter depends on, and every promise costs a reason
-/// for the project to leave Zeron.
+/// here is a promise that the program depends on, and every promise costs a reason for
+/// the project to leave Zeron.
 public external class HostFiles = "juno.host.HostFiles" {
     public static name(path: String): String;
     public static fileExtension(path: String): String
@@ -17,4 +17,12 @@ public external class HostFiles = "juno.host.HostFiles" {
     public static modified(path: String): Long
         throws java.io.IOException -> IoFailure::fromIOException;
     public static isDirectory(path: String): Boolean;
+    public static copy(from: String, to: String): Unit
+        throws java.io.IOException -> IoFailure::fromIOException;
+    public static move(from: String, to: String): Unit
+        throws java.io.IOException -> IoFailure::fromIOException;
+    /// Explains a mapped host exception for the executor's report. The parameter is `Any?`
+    /// because Zeron's facade overload check rejects an exception-typed argument. The Java
+    /// side accepts only a `Throwable` and otherwise answers with a generic message.
+    public static describe(cause: Any?): String;
 }
