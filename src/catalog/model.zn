@@ -1,0 +1,166 @@
+package catalog;
+
+import juno.host.HostRuntime;
+
+import zeron.fs.Path as DiskPath;
+
+// ---------------------------------------------------------------------------
+// Names and paths
+// ---------------------------------------------------------------------------
+let maxNameLength: Int = 200;
+
+/// Why a catalog name is rejected. `None` means the name is valid.
+///
+/// A catalog name is the script name and the file stem. It must be portable and
+/// unambiguous: lowercase letters, digits, and underscores, starting with a letter. A
+/// restrictive rule keeps a name from becoming a path, a Windows device, or a fragment of
+/// the `name@hash` syntax. `add` rejects a bad name instead of rewriting it.
+public fn validateName(name: String): Option<String> {
+    if (name.length() == 0) return Option.Some("name is required");
+    if (name.length() > maxNameLength) {
+        return Option.Some("name may be at most " + maxNameLength.toString() + " characters");
+    }
+    if (name.indexOf("@") >= 0) return Option.Some("name may not contain @");
+    if (name.indexOf(".") >= 0) return Option.Some("name may not contain .");
+    if (name.indexOf(":") >= 0) return Option.Some("name may not contain :");
+    if (not isLowerLetter(name.charAt(0).getOrElse('?').toInt())) {
+        return Option.Some("name must start with a lowercase letter");
+    }
+    let mut index = 1;
+    while (index < name.length()) {
+        let code = name.charAt(index).getOrElse('?').toInt();
+        if (not isLowerLetter(code) and not isDigit(code) and code != 95) {
+            return Option.Some("name may contain only lowercase letters, digits, and underscores");
+        }
+        index = index + 1;
+    }
+    if (isReservedName(name)) return Option.Some("name is reserved by Windows");
+    return Option.None();
+}
+
+fn isLowerLetter(code: Int): Boolean = code >= 97 and code <= 122;
+
+fn isDigit(code: Int): Boolean = code >= 48 and code <= 57;
+
+fn isReservedName(name: String): Boolean {
+    if (name == "con" or name == "prn" or name == "aux" or name == "nul") return true;
+    let mut number = 1;
+    while (number <= 9) {
+        let suffix = number.toString();
+        if (name == "com" + suffix or name == "lpt" + suffix) return true;
+        number = number + 1;
+    }
+    return false;
+}
+
+/// The `<name>.juno` path under `root`, or `None` when the name is invalid.
+///
+/// Every catalog path comes from a validated name, so a command argument can never walk
+/// out of the catalog with `..` or a separator.
+public fn scriptPath(root: String, name: String): Option<String> = pathFor(root, name, ".juno");
+
+/// The `<name>.meta` path under `root`, or `None` when the name is invalid.
+public fn metaPath(root: String, name: String): Option<String> = pathFor(root, name, ".meta");
+
+/// The validated location of one catalog entry under `root`.
+public type Entry =(name: String, script: String, meta: String);
+
+/// The entry for `name` under `root`, or `None` when the name is invalid.
+public fn entryOf(root: String, name: String): Option<Entry> {
+    if (hasProblem(validateName(name))) return Option<Entry>.None();
+    return Option.Some(
+        Entry.new(
+            name,
+            DiskPath.from(root).resolve(name + ".juno").toString(),
+            DiskPath.from(root).resolve(name + ".meta").toString()
+        )
+    );
+}
+
+/// The `<name>-<stamp>.juno` path under `root/removed`, or `None` when the name is
+/// invalid.
+public fn removedPath(root: String, name: String, stamp: Int): Option<String> {
+    if (hasProblem(validateName(name))) return Option<String>.None();
+    let fileName = name + "-" + stamp.toString() + ".juno";
+    return Option.Some(DiskPath.from(root).resolve("removed").resolve(fileName).toString());
+}
+
+fn pathFor(root: String, name: String, suffix: String): Option<String> =
+    match (validateName(name)) {
+        case Option.Some(_) -> Option<String>.None();
+        case Option.None() -> Option.Some(DiskPath.from(root).resolve(name + suffix).toString());
+    };
+
+fn hasProblem(problem: Option<String>): Boolean =
+    match (problem) {
+        case Option.Some(text) -> true;
+        case Option.None() -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Source bytes
+// ---------------------------------------------------------------------------
+/// The source text in the form the catalog stores and hashes.
+///
+/// A leading byte-order mark is dropped. Windows and Unix line endings become `\n`.
+/// Nothing else changes: trailing spaces and final newlines are meaningful inside a
+/// string literal and inside the scanner's view of the source.
+public fn normalizeSource(text: String): String {
+    let mut body = text;
+    let bom = "\u{FEFF}";
+    if (body.startsWith(bom)) {
+        body = body.substring(bom.length(), body.length()).getOrElse(body);
+    }
+    return body.replace("\r\n", "\n").replace("\r", "\n");
+}
+
+let hashSchemeName: String = "sha256";
+
+/// The hash scheme the catalog writes today.
+public fn hashScheme(): String = hashSchemeName;
+
+/// The hash of the normalized source text, with its scheme: `sha256:<hex>`.
+public fn sourceHash(text: String): String =
+    hashSchemeName + ":" + HostRuntime.sha256(normalizeSource(text));
+
+public type ContentHash =(scheme: String, value: String);
+
+/// Parses `scheme:value`. A `sha256` value must be 64 lowercase hexadecimal digits.
+///
+/// An unknown scheme is still readable, so an old hash can be told apart from an edited
+/// source instead of being treated as a mismatch.
+public fn parseHash(text: String): Option<ContentHash> {
+    let colon = text.indexOf(":");
+    if (colon <= 0 or colon == text.length() - 1) return Option<ContentHash>.None();
+    let scheme = text.substring(0, colon).getOrElse("");
+    let value = text.substring(colon + 1, text.length()).getOrElse("");
+    if (scheme == hashSchemeName and not isSha256Hex(value)) {
+        return Option<ContentHash>.None();
+    }
+    return Option.Some(ContentHash.new(scheme, value));
+}
+
+public fn renderHash(hash: ContentHash): String = hash.scheme + ":" + hash.value;
+
+/// True when the hash uses the scheme the running program writes.
+public fn hashIsCurrent(hash: ContentHash): Boolean = hash.scheme == hashSchemeName;
+
+/// True when the stored hash matches the source text under the current normalization and
+/// scheme.
+public fn matchesSource(hash: ContentHash, text: String): Boolean =
+    hashIsCurrent(hash) and hash.value == HostRuntime.sha256(normalizeSource(text));
+
+fn isSha256Hex(text: String): Boolean {
+    if (text.length() != 64) return false;
+    let mut index = 0;
+    while (index < text.length()) {
+        let code = text.charAt(index).getOrElse('?').toInt();
+        let lower = code >= 97 and code <= 102;
+        if (not isDigit(code) and not lower) return false;
+        index = index + 1;
+    }
+    return true;
+}
+
+/// The line count of the source text, recomputed rather than stored in the metadata.
+public fn lineCount(text: String): Int = text.lines().count();

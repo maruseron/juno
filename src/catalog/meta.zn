@@ -1,0 +1,615 @@
+package catalog;
+
+import zeron.collections.ArrayList;
+
+// ---------------------------------------------------------------------------
+// Entry model
+// ---------------------------------------------------------------------------
+/// The three states of one declared effect for one kind.
+///
+/// `Absent` means the analyzer found no such effect. `Known` means the effect is present
+/// and every path of that kind is named. `Unknown` means the effect is present but at
+/// least one path is not known. A per-kind state avoids one unknown path hiding a known
+/// path of another kind.
+public type EffectState =
+      Absent
+    | Known
+    | Unknown;
+
+/// One declared effect kind and the paths the analyzer proved for it.
+///
+/// Paths are present only for `Known`. Their order is the analyzer's order.
+public type KindFootprint =(state: EffectState, paths: ArrayList<String>);
+
+/// The declared footprint, one tri-state and path list per effect kind.
+public type Declared =(
+    reads: KindFootprint,
+    writes: KindFootprint,
+    moves: KindFootprint,
+    deletes: KindFootprint,
+    time: KindFootprint
+);
+
+/// One script param as stored in the metadata.
+///
+/// `kind` is the canonical type text, such as `Path` or `List File`. `defaultValue` is
+/// the source text of the default, or `None` when the param has no default.
+public type MetaParam =(name: String, kind: String, defaultValue: Option<String>);
+
+/// How the last run ended.
+///
+/// `Ok` means every planned entry executed. `Failed` means execution stopped at a failing
+/// entry. `Error` means the run failed before it could execute any entry.
+public type RunStatus =
+      Ok
+    | Failed
+    | Error;
+
+/// What the last run did.
+///
+/// `planned` is the number of plan entries the interpreter produced. `executed` is how
+/// many of them the executor completed. The effect flags describe the plan and read log;
+/// `executed` says how much of that plan actually ran. `ranAt` is milliseconds since the
+/// Unix epoch, the same clock as Juno's `now()`. A dry run and a declined confirmation
+/// write no run record at all.
+public type LastRun =(
+    reads: Boolean,
+    writes: Boolean,
+    moves: Boolean,
+    deletes: Boolean,
+    time: Boolean,
+    planned: Int,
+    executed: Int,
+    ranAt: Int,
+    status: RunStatus
+);
+
+/// The advisory facts stored beside one source file.
+///
+/// `lastRun` is `None` until the first run record is written. A dry run or a declined
+/// confirmation writes no run record.
+public type Metadata =(
+    name: String,
+    hash: ContentHash,
+    analyzer: Int,
+    description: String,
+    params: ArrayList<MetaParam>,
+    declared: Declared,
+    lastRun: Option<LastRun>
+);
+
+public type MetaOutcome =
+      Readable(meta: Metadata)
+    | Malformed(problem: String)
+    | NewerFormat(format: Int);
+
+let metaFormatVersion: Int = 1;
+
+/// The metadata format the running program writes.
+public fn metaFormat(): Int = metaFormatVersion;
+
+// ---------------------------------------------------------------------------
+// Encoding
+// ---------------------------------------------------------------------------
+/// Encodes the metadata as `key: value` lines with `\n` endings.
+///
+/// Every value uses one escape rule: `\` becomes `\\`, a line feed becomes `\n`, and a
+/// carriage return becomes `\r`. The last line also ends with `\n`.
+public fn encodeMeta(meta: Metadata): String {
+    let lines = ArrayList<String>.empty();
+    lines.add("format: " + metaFormatVersion.toString());
+    lines.add("name: " + escapeValue(meta.name));
+    lines.add("hash: " + escapeValue(renderHash(meta.hash)));
+    lines.add("analyzer: " + meta.analyzer.toString());
+    lines.add("description: " + escapeValue(meta.description));
+    for (let param in meta.params) {
+        let mut value = param.name + "|" + param.kind;
+        match (param.defaultValue) {
+            case Option.Some(text) -> value = value + "|" + text;
+            case Option.None() ->();
+        };
+        lines.add("param: " + escapeValue(value));
+    }
+    addKind(lines, "declared-reads", meta.declared.reads);
+    addKind(lines, "declared-writes", meta.declared.writes);
+    addKind(lines, "declared-moves", meta.declared.moves);
+    addKind(lines, "declared-deletes", meta.declared.deletes);
+    addKind(lines, "declared-time", meta.declared.time);
+    addPaths(lines, "reads", meta.declared.reads);
+    addPaths(lines, "writes", meta.declared.writes);
+    addPaths(lines, "moves", meta.declared.moves);
+    addPaths(lines, "deletes", meta.declared.deletes);
+    match (meta.lastRun) {
+        case Option.Some(run) -> addRun(lines, run);
+        case Option.None() ->();
+    };
+    let mut text = "";
+    for (let line in lines) text = text + line + "\n";
+    return text;
+}
+
+fn addKind(lines: &ArrayList<String>, key: String, kind: KindFootprint): Unit {
+    lines.add(key + ": " + stateText(kind.state));
+}
+
+fn addPaths(lines: &ArrayList<String>, kind: String, footprint: KindFootprint): Unit {
+    if (not isKnown(footprint.state)) return;
+    for (let path in footprint.paths) {
+        lines.add("declared-path: " + escapeValue(kind + "|" + path));
+    }
+}
+
+fn addRun(lines: &ArrayList<String>, run: LastRun): Unit {
+    lines.add("observed-reads: " + boolText(run.reads));
+    lines.add("observed-writes: " + boolText(run.writes));
+    lines.add("observed-moves: " + boolText(run.moves));
+    lines.add("observed-deletes: " + boolText(run.deletes));
+    lines.add("observed-time: " + boolText(run.time));
+    lines.add("observed-planned: " + run.planned.toString());
+    lines.add("observed-executed: " + run.executed.toString());
+    lines.add("last-run: " + run.ranAt.toString());
+    lines.add("last-status: " + statusText(run.status));
+}
+
+fn stateText(state: EffectState): String =
+    match (state) {
+        case EffectState.Absent() -> "none";
+        case EffectState.Known() -> "known";
+        case EffectState.Unknown() -> "unknown";
+    };
+
+fn statusText(status: RunStatus): String =
+    match (status) {
+        case RunStatus.Ok() -> "ok";
+        case RunStatus.Failed() -> "failed";
+        case RunStatus.Error() -> "error";
+    };
+
+fn boolText(flag: Boolean): String = if (flag) then "true" else "false";
+
+fn isKnown(state: EffectState): Boolean =
+    match (state) {
+        case EffectState.Known() -> true;
+        case _ -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Decoding
+// ---------------------------------------------------------------------------
+type Field =(key: String, value: String);
+
+type PathEntry =(kind: String, path: String);
+
+/// Decodes metadata and checks it against the source name that owns the file.
+///
+/// Missing required keys and repeated scalar keys are malformed. A format higher than the
+/// running program knows is reported separately, so the caller can leave it untouched.
+/// Unknown keys at the known format are ignored.
+public fn decodeMeta(text: String, sourceName: String): MetaOutcome {
+    let fields = ArrayList<Field>.empty();
+    for (let line in normalizeSource(text).lines()) {
+        if (line.length() == 0) continue;
+        let parsed = parseField(line);
+        if (not isSome(parsed)) {
+            return MetaOutcome.Malformed("each meta line needs a key and a colon");
+        }
+        fields.add(parsed.getOrElse(Field.new("", "")));
+    }
+    let formatCount = countOf(fields, "format");
+    if (formatCount == 0) return MetaOutcome.Malformed("meta is missing format");
+    if (formatCount > 1) return MetaOutcome.Malformed("meta repeats format");
+    let formatText = valueOf(fields, "format").getOrElse("");
+    let formatOption = formatText.toInt();
+    if (not isSome(formatOption)) {
+        return MetaOutcome.Malformed("format must be an integer");
+    }
+    let format = formatOption.getOrElse(0);
+    if (format > metaFormatVersion) return MetaOutcome.NewerFormat(format);
+    if (format != metaFormatVersion) {
+        return MetaOutcome.Malformed("unsupported meta format " + format.toString());
+    }
+    let repeated = duplicateScalar(fields);
+    if (isSome(repeated)) {
+        return MetaOutcome.Malformed("meta repeats " + repeated.getOrElse(""));
+    }
+    for (let key in requiredKeys()) {
+        if (countOf(fields, key) == 0) {
+            return MetaOutcome.Malformed("meta is missing " + key);
+        }
+    }
+    let name = valueOf(fields, "name").getOrElse("");
+    if (name != sourceName) {
+        return MetaOutcome.Malformed("meta name " + name + " does not match " + sourceName);
+    }
+    let hashOption = parseHash(valueOf(fields, "hash").getOrElse(""));
+    if (not isSome(hashOption)) {
+        return MetaOutcome.Malformed("hash must be scheme:value");
+    }
+    let hash = hashOption.getOrElse(ContentHash.new("", ""));
+    let analyzerOption = parseCount(valueOf(fields, "analyzer").getOrElse(""));
+    if (not isSome(analyzerOption)) {
+        return MetaOutcome.Malformed("analyzer must be a non-negative integer");
+    }
+    let analyzer = analyzerOption.getOrElse(0);
+    let description = valueOf(fields, "description").getOrElse("");
+    let params = ArrayList<MetaParam>.empty();
+    for (let value in valuesOf(fields, "param")) {
+        let parsed = parseParam(value);
+        if (not isSome(parsed)) {
+            return MetaOutcome.Malformed("bad param line: " + value);
+        }
+        params.add(parsed.getOrElse(MetaParam.new("", "", Option.None())));
+    }
+    let repeatedParam = duplicateParam(params);
+    if (isSome(repeatedParam)) {
+        return MetaOutcome.Malformed("meta repeats param " + repeatedParam.getOrElse(""));
+    }
+    let readersOption = parseState(valueOf(fields, "declared-reads").getOrElse(""));
+    if (not isSome(readersOption)) {
+        return MetaOutcome.Malformed("declared-reads is not a state");
+    }
+    let readers = readersOption.getOrElse(EffectState.Absent());
+    let writersOption = parseState(valueOf(fields, "declared-writes").getOrElse(""));
+    if (not isSome(writersOption)) {
+        return MetaOutcome.Malformed("declared-writes is not a state");
+    }
+    let writers = writersOption.getOrElse(EffectState.Absent());
+    let moversOption = parseState(valueOf(fields, "declared-moves").getOrElse(""));
+    if (not isSome(moversOption)) {
+        return MetaOutcome.Malformed("declared-moves is not a state");
+    }
+    let movers = moversOption.getOrElse(EffectState.Absent());
+    let deletersOption = parseState(valueOf(fields, "declared-deletes").getOrElse(""));
+    if (not isSome(deletersOption)) {
+        return MetaOutcome.Malformed("declared-deletes is not a state");
+    }
+    let deleters = deletersOption.getOrElse(EffectState.Absent());
+    let timersOption = parseState(valueOf(fields, "declared-time").getOrElse(""));
+    if (not isSome(timersOption)) {
+        return MetaOutcome.Malformed("declared-time is not a state");
+    }
+    let timers = timersOption.getOrElse(EffectState.Absent());
+    let readPaths = ArrayList<String>.empty();
+    let writePaths = ArrayList<String>.empty();
+    let movePaths = ArrayList<String>.empty();
+    let deletePaths = ArrayList<String>.empty();
+    for (let value in valuesOf(fields, "declared-path")) {
+        let parsed = parsePathEntry(value);
+        if (not isSome(parsed)) {
+            return MetaOutcome.Malformed("bad declared-path: " + value);
+        }
+        let entry = parsed.getOrElse(PathEntry.new("", ""));
+        if (entry.kind == "reads") readPaths.add(entry.path);
+        if (entry.kind == "writes") writePaths.add(entry.path);
+        if (entry.kind == "moves") movePaths.add(entry.path);
+        if (entry.kind == "deletes") deletePaths.add(entry.path);
+    }
+    let readProblem = checkKind("reads", readers, readPaths);
+    if (isSome(readProblem)) {
+        return MetaOutcome.Malformed(readProblem.getOrElse(""));
+    }
+    let writeProblem = checkKind("writes", writers, writePaths);
+    if (isSome(writeProblem)) {
+        return MetaOutcome.Malformed(writeProblem.getOrElse(""));
+    }
+    let moveProblem = checkKind("moves", movers, movePaths);
+    if (isSome(moveProblem)) {
+        return MetaOutcome.Malformed(moveProblem.getOrElse(""));
+    }
+    let deleteProblem = checkKind("deletes", deleters, deletePaths);
+    if (isSome(deleteProblem)) {
+        return MetaOutcome.Malformed(deleteProblem.getOrElse(""));
+    }
+    let observedCount = observedKeyCount(fields);
+    let mut lastRun: Option<LastRun> = Option<LastRun>.None();
+    if (observedCount > 0) {
+        if (observedCount != observedKeys().size) {
+            return MetaOutcome.Malformed("run record is incomplete");
+        }
+        let runOption = decodeRun(fields);
+        if (not isSome(runOption)) {
+            return MetaOutcome.Malformed("run record is inconsistent");
+        }
+        lastRun = runOption;
+    }
+    return MetaOutcome.Readable(
+        Metadata.new(
+            name,
+            hash,
+            analyzer,
+            description,
+            params,
+            Declared.new(
+                KindFootprint.new(readers, readPaths),
+                KindFootprint.new(writers, writePaths),
+                KindFootprint.new(movers, movePaths),
+                KindFootprint.new(deleters, deletePaths),
+                KindFootprint.new(timers, ArrayList<String>.empty())
+            ),
+            lastRun
+        )
+    );
+}
+
+fn parseField(line: String): Option<Field> {
+    let colon = line.indexOf(":");
+    if (colon <= 0) return Option<Field>.None();
+    let key = line.substring(0, colon).getOrElse("");
+    let rest = line.substring(colon + 1, line.length()).getOrElse("");
+    let mut value = rest;
+    if (rest.startsWith(" ")) {
+        value = rest.substring(1, rest.length()).getOrElse("");
+    }
+    let unescapedOption = unescapeValue(value);
+    if (not isSome(unescapedOption)) return Option<Field>.None();
+    return Option.Some(Field.new(key, unescapedOption.getOrElse("")));
+}
+
+fn parseParam(value: String): Option<MetaParam> {
+    let first = value.indexOf("|");
+    if (first <= 0) return Option<MetaParam>.None();
+    let name = value.substring(0, first).getOrElse("");
+    let rest = value.substring(first + 1, value.length()).getOrElse("");
+    let second = rest.indexOf("|");
+    let mut kind = rest;
+    let mut defaultValue: Option<String> = Option<String>.None();
+    if (second >= 0) {
+        kind = rest.substring(0, second).getOrElse("");
+        let text = rest.substring(second + 1, rest.length()).getOrElse("");
+        if (text.length() == 0) return Option<MetaParam>.None();
+        defaultValue = Option.Some(text);
+    }
+    if (not isParamName(name) or kind.length() == 0) return Option<MetaParam>.None();
+    return Option.Some(MetaParam.new(name, kind, defaultValue));
+}
+
+fn parsePathEntry(value: String): Option<PathEntry> {
+    let split = value.indexOf("|");
+    if (split <= 0) return Option<PathEntry>.None();
+    let kind = value.substring(0, split).getOrElse("");
+    let path = value.substring(split + 1, value.length()).getOrElse("");
+    if (not isPathKind(kind) or path.length() == 0) return Option<PathEntry>.None();
+    return Option.Some(PathEntry.new(kind, path));
+}
+
+fn isPathKind(kind: String): Boolean =
+    kind == "reads" or kind == "writes" or kind == "moves" or kind == "deletes";
+
+fn parseState(text: String): Option<EffectState> {
+    if (text == "none") return Option.Some(EffectState.Absent());
+    if (text == "known") return Option.Some(EffectState.Known());
+    if (text == "unknown") return Option.Some(EffectState.Unknown());
+    return Option<EffectState>.None();
+}
+
+fn checkKind(kind: String, state: EffectState, paths: ArrayList<String>): Option<String> {
+    if (isKnown(state) and paths.size == 0) {
+        return Option.Some("declared " + kind + " is known but names no path");
+    }
+    if (not isKnown(state) and paths.size > 0) {
+        return Option.Some("declared path for " + kind + " requires the known state");
+    }
+    return Option.None();
+}
+
+fn decodeRun(fields: ArrayList<Field>): Option<LastRun> {
+    let reads = parseBool(valueOf(fields, "observed-reads").getOrElse(""));
+    let writes = parseBool(valueOf(fields, "observed-writes").getOrElse(""));
+    let moves = parseBool(valueOf(fields, "observed-moves").getOrElse(""));
+    let deletes = parseBool(valueOf(fields, "observed-deletes").getOrElse(""));
+    let time = parseBool(valueOf(fields, "observed-time").getOrElse(""));
+    let planned = parseCount(valueOf(fields, "observed-planned").getOrElse(""));
+    let executed = parseCount(valueOf(fields, "observed-executed").getOrElse(""));
+    let ranAt = parseCount(valueOf(fields, "last-run").getOrElse(""));
+    let status = parseStatus(valueOf(fields, "last-status").getOrElse(""));
+    if (not allSome5(reads, writes, moves, deletes, time)) return Option<LastRun>.None();
+    if (not allSome4(planned, executed, ranAt, status)) return Option<LastRun>.None();
+    let plannedValue = planned.getOrElse(0);
+    let executedValue = executed.getOrElse(0);
+    let statusValue = status.getOrElse(RunStatus.Error());
+    if (not validRun(plannedValue, executedValue, statusValue)) return Option<LastRun>.None();
+    return Option.Some(
+        LastRun.new(
+            reads.getOrElse(false),
+            writes.getOrElse(false),
+            moves.getOrElse(false),
+            deletes.getOrElse(false),
+            time.getOrElse(false),
+            plannedValue,
+            executedValue,
+            ranAt.getOrElse(0),
+            statusValue
+        )
+    );
+}
+
+fn validRun(planned: Int, executed: Int, status: RunStatus): Boolean {
+    if (planned < 0 or executed < 0 or executed > planned) return false;
+    return match (status) {
+        case RunStatus.Ok() -> executed == planned;
+        case RunStatus.Failed() -> executed < planned;
+        case RunStatus.Error() -> executed == 0;
+    };
+}
+
+fn parseBool(text: String): Option<Boolean> {
+    if (text == "true") return Option.Some(true);
+    if (text == "false") return Option.Some(false);
+    return Option<Boolean>.None();
+}
+
+fn parseCount(text: String): Option<Int> {
+    let value = text.toInt();
+    if (not isSome(value)) return Option<Int>.None();
+    let number = value.getOrElse(0);
+    if (number < 0) return Option<Int>.None();
+    return Option.Some(number);
+}
+
+fn parseStatus(text: String): Option<RunStatus> {
+    if (text == "ok") return Option.Some(RunStatus.Ok());
+    if (text == "failed") return Option.Some(RunStatus.Failed());
+    if (text == "error") return Option.Some(RunStatus.Error());
+    return Option<RunStatus>.None();
+}
+
+fn allSome5(
+    first: Option<Boolean>,
+    second: Option<Boolean>,
+    third: Option<Boolean>,
+    fourth: Option<Boolean>,
+    fifth: Option<Boolean>
+): Boolean =
+    isSome(first)
+        and isSome(second) and isSome(third) and isSome(fourth) and isSome(fifth);
+
+fn allSome4(
+    first: Option<Int>,
+    second: Option<Int>,
+    third: Option<Int>,
+    fourth: Option<RunStatus>
+): Boolean = isSome(first) and isSome(second) and isSome(third) and isSome(fourth);
+
+fn isSome<T>(value: Option<T>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Keys and escaping
+// ---------------------------------------------------------------------------
+fn requiredKeys(): ArrayList<String> {
+    let keys = ArrayList<String>.empty();
+    keys.add("format");
+    keys.add("name");
+    keys.add("hash");
+    keys.add("analyzer");
+    keys.add("description");
+    keys.add("declared-reads");
+    keys.add("declared-writes");
+    keys.add("declared-moves");
+    keys.add("declared-deletes");
+    keys.add("declared-time");
+    return keys;
+}
+
+fn observedKeys(): ArrayList<String> {
+    let keys = ArrayList<String>.empty();
+    keys.add("observed-reads");
+    keys.add("observed-writes");
+    keys.add("observed-moves");
+    keys.add("observed-deletes");
+    keys.add("observed-time");
+    keys.add("observed-planned");
+    keys.add("observed-executed");
+    keys.add("last-run");
+    keys.add("last-status");
+    return keys;
+}
+
+fn observedKeyCount(fields: ArrayList<Field>): Int {
+    let mut count = 0;
+    for (let key in observedKeys()) {
+        if (countOf(fields, key) > 0) count = count + 1;
+    }
+    return count;
+}
+
+/// True only for the keys whose repetition carries meaning, in order: params and the
+/// paths of a known declared kind.
+fn isRepeatableKey(key: String): Boolean = key == "param" or key == "declared-path";
+
+fn duplicateScalar(fields: ArrayList<Field>): Option<String> {
+    for (let field in fields) {
+        if (not isRepeatableKey(field.key) and countOf(fields, field.key) > 1) {
+            return Option.Some(field.key);
+        }
+    }
+    return Option.None();
+}
+
+fn duplicateParam(params: ArrayList<MetaParam>): Option<String> {
+    let mut index = 0;
+    while (index < params.size) {
+        let current =
+            params.at(index).getOrElse(MetaParam.new("", "", Option.None()));
+        let mut other = index + 1;
+        while (other < params.size) {
+            let next =
+                params.at(other).getOrElse(MetaParam.new("", "", Option.None()));
+            if (next.name == current.name) return Option.Some(current.name);
+            other = other + 1;
+        }
+        index = index + 1;
+    }
+    return Option.None();
+}
+
+fn isParamName(name: String): Boolean {
+    if (name.length() == 0) return false;
+    let first = name.charAt(0).getOrElse('?').toInt();
+    if (not isLetter(first)) return false;
+    let mut index = 1;
+    while (index < name.length()) {
+        let code = name.charAt(index).getOrElse('?').toInt();
+        let digit = code >= 48 and code <= 57;
+        if (not isLetter(code) and not digit and code != 95) return false;
+        index = index + 1;
+    }
+    return true;
+}
+
+fn isLetter(code: Int): Boolean =(code >= 65 and code <= 90) or(code >= 97 and code <= 122);
+
+fn valueOf(fields: ArrayList<Field>, key: String): Option<String> {
+    for (let field in fields) {
+        if (field.key == key) return Option.Some(field.value);
+    }
+    return Option<String>.None();
+}
+
+fn valuesOf(fields: ArrayList<Field>, key: String): ArrayList<String> {
+    let values = ArrayList<String>.empty();
+    for (let field in fields) {
+        if (field.key == key) values.add(field.value);
+    }
+    return values;
+}
+
+fn countOf(fields: ArrayList<Field>, key: String): Int {
+    let mut count = 0;
+    for (let field in fields) if (field.key == key) count = count + 1;
+    return count;
+}
+
+/// Escapes a value using the one meta rule: `\`, line feed, and carriage return.
+public fn escapeValue(text: String): String =
+    text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r");
+
+/// Reverses `escapeValue`. `None` means an unknown escape, so the meta is malformed.
+public fn unescapeValue(text: String): Option<String> {
+    let mut result = "";
+    let mut index = 0;
+    while (index < text.length()) {
+        let code = text.charAt(index).getOrElse('?').toInt();
+        if (code == 92) {
+            if (index + 1 >= text.length()) return Option<String>.None();
+            let next = text.charAt(index + 1).getOrElse('?').toInt();
+            if (next == 110) {
+                result = result + "\n";
+            } else if (next == 114) {
+                result = result + "\r";
+            } else if (next == 92) {
+                result = result + "\\";
+            } else {
+                return Option<String>.None();
+            }
+            index = index + 2;
+        } else {
+            result = result + text.charAt(index).getOrElse('?').toString();
+            index = index + 1;
+        }
+    }
+    return Option.Some(result);
+}

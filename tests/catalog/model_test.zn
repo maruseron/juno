@@ -1,0 +1,150 @@
+package catalog;
+
+import zeron.fs.Path;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+@ Test public fn acceptsPortableNames(): Unit performs TestFailure {
+    assertFalse(isRejected(validateName("a")), "one letter");
+    assertFalse(isRejected(validateName("clean_logs")), "letters, digits, underscore");
+    assertFalse(isRejected(validateName("a1_b2")), "digits and underscores after a letter");
+    let longest = repeatName("a", 200);
+    assertFalse(isRejected(validateName(longest)), "the maximum length is allowed");
+}
+
+@ Test public fn rejectsNamesThatAreNotPortable(): Unit performs TestFailure {
+    assertProblem(validateName(""), "empty names are rejected");
+    assertProblem(validateName("Clean"), "uppercase is rejected, not folded");
+    assertProblem(validateName("clean logs"), "spaces are rejected");
+    assertProblem(validateName("clean-logs"), "hyphens are rejected");
+    assertProblem(validateName("1clean"), "names start with a letter");
+    assertProblem(validateName("_clean"), "names start with a letter");
+    assertProblem(validateName("clean.juno"), "dots are rejected");
+    assertProblem(validateName("clean:"), "colons are rejected");
+    assertProblem(validateName("@clean"), "@ is reserved by name@hash");
+    assertProblem(validateName("clean@abc"), "@ is reserved by name@hash");
+    assertProblem(validateName(".."), "dot segments are rejected");
+    assertProblem(validateName("../clean"), "path traversal is rejected");
+    assertProblem(validateName("clean/other"), "separators are rejected");
+    assertProblem(validateName("clean\\other"), "backslashes are rejected");
+    assertProblem(validateName("clean "), "trailing spaces are rejected, not trimmed");
+    assertProblem(validateName(" clean"), "leading spaces are rejected, not trimmed");
+    assertProblem(validateName(repeatName("a", 201)), "names have a maximum length");
+}
+
+@ Test public fn rejectsWindowsDeviceNames(): Unit performs TestFailure {
+    assertProblem(validateName("con"), "con is a device");
+    assertProblem(validateName("prn"), "prn is a device");
+    assertProblem(validateName("aux"), "aux is a device");
+    assertProblem(validateName("nul"), "nul is a device");
+    assertProblem(validateName("com1"), "com1 is a device");
+    assertProblem(validateName("com9"), "com9 is a device");
+    assertProblem(validateName("lpt1"), "lpt1 is a device");
+    assertProblem(validateName("lpt9"), "lpt9 is a device");
+    assertFalse(isRejected(validateName("com0")), "com0 is not a reserved device");
+    assertFalse(isRejected(validateName("console")), "only the exact device name is reserved");
+}
+
+@ Test public fn buildsPathsOnlyFromValidNames(): Unit performs TestFailure {
+    let root = "catalog";
+    let script = scriptPath(root, "clean_logs").getOrElse("");
+    let meta = metaPath(root, "clean_logs").getOrElse("");
+    assertTrue(script.endsWith("clean_logs.juno"), "the source path ends with the file name");
+    assertTrue(meta.endsWith("clean_logs.meta"), "the meta path ends with the file name");
+    assertFalse(hasOption(scriptPath(root, "../clean_logs")), "traversal names make no path");
+    assertFalse(hasOption(metaPath(root, "clean_logs/../../other")), "traversal names make no path");
+    let removed = removedPath(root, "clean_logs", 123).getOrElse("");
+    assertTrue(removed.endsWith("clean_logs-123.juno"), "the removed file carries the stamp");
+    assertTrue(removed.contains("removed"), "the removed file sits under removed/");
+    assertFalse(hasOption(removedPath(root, "con", 123)), "invalid names make no removed path");
+}
+
+@ Test public fn buildsAnEntryFromAValidName(): Unit performs TestFailure {
+    let root = "catalog";
+    let entry = entryOf(root, "clean_logs").getOrElse(Entry.new("", "", ""));
+    assertEquals("clean_logs", entry.name);
+    assertEquals(scriptPath(root, "clean_logs").getOrElse(""), entry.script);
+    assertEquals(metaPath(root, "clean_logs").getOrElse(""), entry.meta);
+    assertFalse(hasOption(entryOf(root, "../escape")), "an invalid name has no entry");
+}
+
+@ Test public fn normalizesOnlyTheByteOrderMarkAndLineEndings(): Unit performs TestFailure {
+    assertEquals("let x = 1", normalizeSource("\u{FEFF}let x = 1"));
+    assertEquals("a\nb\nc", normalizeSource("a\r\nb\r\nc"));
+    assertEquals("a\nb\nc", normalizeSource("a\rb\rc"));
+    assertEquals("a\nb", normalizeSource("a\r\nb"));
+    assertEquals("a  \n", normalizeSource("a  \n"));
+    assertEquals("a\n", normalizeSource("a\n"));
+    assertEquals("\n", normalizeSource("\r\n"));
+}
+
+@ Test public fn hashesNormalizedSourceText(): Unit performs TestFailure {
+    assertEquals(
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        sourceHash("")
+    );
+    assertEquals(sourceHash("abc"), sourceHash("\u{FEFF}abc"));
+    assertEquals(sourceHash("a\nb"), sourceHash("a\r\nb"));
+    assertEquals(sourceHash("a\nb"), sourceHash("a\rb"));
+    assertFalse(sourceHash("a") == sourceHash("a\n"), "a final newline is significant");
+}
+
+@ Test public fn readsHashesWithTheirScheme(): Unit performs TestFailure {
+    let hex = repeatName("a", 64);
+    let current = parseHash("sha256:" + hex).getOrElse(ContentHash.new("", ""));
+    assertTrue(hashIsCurrent(current), "sha256 is the current scheme");
+    assertEquals(hex, current.value);
+    let other = parseHash("blake3:abc").getOrElse(ContentHash.new("", ""));
+    assertFalse(hashIsCurrent(other), "an old scheme is readable but not current");
+    assertEquals("blake3", other.scheme);
+    assertFalse(hasOption(parseHash("sha256:abc")), "sha256 needs 64 hexadecimal digits");
+    assertFalse(hasOption(parseHash("sha256:" + repeatName("A", 64))), "sha256 hex is lowercase");
+    assertFalse(hasOption(parseHash("sha256:")), "the value is required");
+    assertFalse(hasOption(parseHash(":abc")), "the scheme is required");
+    assertFalse(hasOption(parseHash("sha256")), "the colon is required");
+}
+
+@ Test public fn matchesSourceUnderTheCurrentScheme(): Unit performs TestFailure {
+    let hash =
+        parseHash(sourceHash("let x = 1\n")).getOrElse(ContentHash.new("", ""));
+    assertTrue(matchesSource(hash, "let x = 1\n"), "the same text matches");
+    assertTrue(matchesSource(hash, "let x = 1\r\n"), "line endings normalize before hashing");
+    assertTrue(matchesSource(hash, "\u{FEFF}let x = 1\n"), "a byte-order mark is ignored");
+    assertFalse(matchesSource(hash, "let x = 2\n"), "an edit changes the hash");
+    let old = ContentHash.new("blake3", hash.value);
+    assertFalse(matchesSource(old, "let x = 1\n"), "an old scheme never matches");
+}
+
+@ Test public fn countsLinesFromTheSource(): Unit performs TestFailure {
+    assertEquals(1, lineCount("one"));
+    assertEquals(2, lineCount("one\ntwo"));
+    assertEquals(3, lineCount("one\ntwo\nthree"));
+}
+
+fn assertProblem(problem: Option<String>, message: String): Unit performs TestFailure =
+    assertTrue(hasOption(problem), message);
+
+fn isRejected(problem: Option<String>): Boolean =
+    match (problem) {
+        case Option.Some(text) -> true;
+        case Option.None() -> false;
+    };
+
+fn hasOption<T>(value: Option<T>): Boolean =
+    match (value) {
+        case Option.Some(text) -> true;
+        case Option.None() -> false;
+    };
+
+fn repeatName(text: String, count: Int): String {
+    let mut result = "";
+    let mut index = 0;
+    while (index < count) {
+        result = result + text;
+        index = index + 1;
+    }
+    return result;
+}

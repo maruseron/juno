@@ -66,10 +66,10 @@ public fn run(script: CheckedScript): RunOutcome performs IoFailure, DisposeFail
 /// supplied value evaluates its default as `run` does.
 public fn runWith(script: CheckedScript, supplied: ArrayList<NamedValue>): RunOutcome
     performs IoFailure, DisposeFailure {
-    let mut errors: &ArrayList<RunError> = ArrayList<RunError>.empty();
-    let mut counters: &Array<Int> = [0, 0];
-    let mut plan: &ArrayList<PlanEntry> = ArrayList<PlanEntry>.empty();
-    let mut global = ArrayList<NamedValue>.empty();
+    let errors = ArrayList<RunError>.empty();
+    let counters = [0, 0];
+    let plan = ArrayList<PlanEntry>.empty();
+    let global = ArrayList<NamedValue>.empty();
     let program = Program.new(script, global);
     for (let item in script.params) {
         let value =
@@ -90,14 +90,14 @@ fn suppliedValue(values: ArrayList<NamedValue>, name: String): Option<Value> {
     return Option<Value>.None();
 }
 
-fn copyPlan(plan: &ArrayList<PlanEntry>): ArrayList<PlanEntry> {
-    let mut entries = ArrayList<PlanEntry>.empty();
+fn copyPlan(plan: ArrayList<PlanEntry>): ArrayList<PlanEntry> {
+    let entries = ArrayList<PlanEntry>.empty();
     for (let item in plan) entries.add(item);
     return entries;
 }
 
-fn copyErrors(errors: &ArrayList<RunError>): ArrayList<RunError> {
-    let mut items = ArrayList<RunError>.empty();
+fn copyErrors(errors: ArrayList<RunError>): ArrayList<RunError> {
+    let items = ArrayList<RunError>.empty();
     for (let item in errors) items.add(item);
     return items;
 }
@@ -277,7 +277,7 @@ fn bindLocal(
     errors: &ArrayList<RunError>
 ): Value performs IoFailure, DisposeFailure {
     let result = evaluate(value, env, program, counters, plan, errors);
-    let mut inner: &ArrayList<NamedValue> = copyEnv(env);
+    let inner = copyEnv(env);
     inner.add(NamedValue.new(name, result));
     return evaluate(body, inner, program, counters, plan, errors);
 }
@@ -287,7 +287,7 @@ fn shortFunction(
     body: Checked,
     env: ArrayList<NamedValue>
 ): Value {
-    let mut names = ArrayList<String>.empty();
+    let names = ArrayList<String>.empty();
     for (let item in params) names.add(item.name);
     return Value.FunctionValue(Function.Short(names, body, copyEnv(env)));
 }
@@ -300,7 +300,7 @@ fn listLiteral(
     plan: &ArrayList<PlanEntry>,
     errors: &ArrayList<RunError>
 ): Value performs IoFailure, DisposeFailure {
-    let mut values = ArrayList<Value>.empty();
+    let values = ArrayList<Value>.empty();
     for (let item in items) {
         values.add(evaluate(item, env, program, counters, plan, errors));
     }
@@ -315,7 +315,7 @@ fn recordLiteral(
     plan: &ArrayList<PlanEntry>,
     errors: &ArrayList<RunError>
 ): Value performs IoFailure, DisposeFailure {
-    let mut values = ArrayList<ValueField>.empty();
+    let values = ArrayList<ValueField>.empty();
     for (let item in fields) {
         values.add(
             ValueField.new(item.name, evaluate(item.value, env, program, counters, plan, errors))
@@ -760,7 +760,7 @@ fn argumentValues(
     plan: &ArrayList<PlanEntry>,
     errors: &ArrayList<RunError>
 ): ArrayList<Value> performs IoFailure, DisposeFailure {
-    let mut values = ArrayList<Value>.empty();
+    let values = ArrayList<Value>.empty();
     for (let item in args) {
         values.add(evaluate(argumentValue(item), env, program, counters, plan, errors));
     }
@@ -955,7 +955,7 @@ fn callShort(
     if (counters[1] >= maxDepth) {
         return fail(errors, "too many nested calls", node);
     }
-    let mut scope: &ArrayList<NamedValue> = copyEnv(captured);
+    let scope = copyEnv(captured);
     let mut index = 0;
     while (index < params.size) {
         scope.add(
@@ -1061,7 +1061,7 @@ fn filesStep(
         return Value.ListValue(ArrayList<Value>.empty());
     }
     let entries: Array<DiskPath> = if (recursive) then folder.walk() else folder.list();
-    let mut items = ArrayList<Value>.empty();
+    let items = ArrayList<Value>.empty();
     let mut index = 0;
     while (index < entries.length) {
         if (countRead(counters, node, errors)) {
@@ -1152,9 +1152,9 @@ fn mapStep(
 ): Value performs IoFailure, DisposeFailure {
     let items = listAt(values, 0);
     let function = values.at(1).getOrElse(Value.UnitValue());
-    let mut results = ArrayList<Value>.empty();
+    let results = ArrayList<Value>.empty();
     for (let item in items) {
-        let mut single = ArrayList<Value>.empty();
+        let single = ArrayList<Value>.empty();
         single.add(item);
         results.add(applyFunction(function, single, node, program, counters, plan, errors));
     }
@@ -1171,9 +1171,9 @@ fn filterStep(
 ): Value performs IoFailure, DisposeFailure {
     let items = listAt(values, 0);
     let function = values.at(1).getOrElse(Value.UnitValue());
-    let mut results = ArrayList<Value>.empty();
+    let results = ArrayList<Value>.empty();
     for (let item in items) {
-        let mut single = ArrayList<Value>.empty();
+        let single = ArrayList<Value>.empty();
         single.add(item);
         let test = applyFunction(function, single, node, program, counters, plan, errors);
         if (isBool(test) and boolAt(test)) results.add(item);
@@ -1193,7 +1193,7 @@ fn foldStep(
     let mut total = values.at(1).getOrElse(Value.UnitValue());
     let function = values.at(2).getOrElse(Value.UnitValue());
     for (let item in items) {
-        let mut pair = ArrayList<Value>.empty();
+        let pair = ArrayList<Value>.empty();
         pair.add(total);
         pair.add(item);
         total = applyFunction(function, pair, node, program, counters, plan, errors);

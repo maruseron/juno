@@ -1,7 +1,8 @@
 # Architecture
 
 One program holds every part of Juno. The program has five implemented stages. The
-catalog and command line sit on top of them and are planned.
+catalog metadata model sits on top of them and is implemented; the catalog commands and
+the command line are planned.
 
 ## The pipeline
 
@@ -234,7 +235,7 @@ src/
   interpret/         interpreter, snapshot reads, and the plan
   execute/           plan executor
   juno/host/         Zeron declarations for the Java facades
-  catalog/           planned script storage
+  catalog/           name/path rules, source normalization, and metadata model
 docs/                design documents
 ```
 

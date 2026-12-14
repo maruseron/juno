@@ -1,0 +1,448 @@
+package catalog;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+@ Test public fn roundTripsTheMetadata(): Unit performs TestFailure {
+    let paths = ArrayList<String>.empty();
+    paths.add("catalog/report.txt");
+    let params = ArrayList<MetaParam>.empty();
+    params.add(MetaParam.new("dir", "Path", Option.Some("\".\"")));
+    params.add(MetaParam.new("verbose", "Bool", Option.None()));
+    let meta =
+        Metadata.new(
+            "clean_logs",
+            hashA(),
+            7,
+            "Trim\nlogs: fast \\ ok\r",
+            params,
+            Declared.new(known(paths), unknown(), absent(), absent(), absent()),
+            Option.None()
+        );
+    let text = encodeMeta(meta);
+    assertTrue(text.contains("format: 1\n"), "the format version is first");
+    assertTrue(text.contains("name: clean_logs\n"), "the name is stored");
+    assertTrue(
+        text.contains("hash: sha256:" + repeatHex("a", 64) + "\n"),
+        "the hash carries its scheme"
+    );
+    assertTrue(text.contains("analyzer: 7\n"), "the analyzer version is stored");
+    assertTrue(text.contains("param: dir|Path|\".\"\n"), "a default is a third field");
+    assertTrue(
+        text.contains("param: verbose|Bool\n"),
+        "a param without a default drops the last pipe"
+    );
+    assertTrue(text.contains("declared-reads: known\n"), "the read state is stored");
+    assertTrue(text.contains("declared-writes: unknown\n"), "the write state is stored");
+    assertTrue(
+        text.contains("declared-path: reads|catalog/report.txt\n"),
+        "the known path is stored"
+    );
+    assertFalse(text.contains("observed-"), "a never-run script stores no observation");
+    assertFalse(text.contains("last-"), "a never-run script stores no last run");
+    assertTrue(text.endsWith("\n"), "the file ends with a newline");
+    let outcome = decodeMeta(text, "clean_logs");
+    assertTrue(isReadable(outcome), "the encoded metadata decodes");
+    let decoded = metadataOf(outcome).getOrElse(baseMeta("broken"));
+    assertEquals("clean_logs", decoded.name);
+    assertEquals(7, decoded.analyzer);
+    assertEquals("Trim\nlogs: fast \\ ok\r", decoded.description);
+    assertEquals(2, decoded.params.size);
+    let first = decoded.params.at(0).getOrElse(emptyParam());
+    assertEquals("dir", first.name);
+    assertEquals("Path", first.kind);
+    assertEquals("\".\"", first.defaultValue.getOrElse(""));
+    let second = decoded.params.at(1).getOrElse(emptyParam());
+    assertEquals("verbose", second.name);
+    assertEquals("Bool", second.kind);
+    assertFalse(hasValue(second.defaultValue), "a missing default stays absent");
+    assertTrue(isKnownState(decoded.declared.reads.state), "reads stay known");
+    assertTrue(isUnknownState(decoded.declared.writes.state), "writes stay unknown");
+    assertTrue(isAbsentState(decoded.declared.moves.state), "moves stay absent");
+    assertTrue(isAbsentState(decoded.declared.deletes.state), "deletes stay absent");
+    assertTrue(isAbsentState(decoded.declared.time.state), "time stays absent");
+    assertEquals(1, decoded.declared.reads.paths.size);
+    assertEquals("catalog/report.txt", decoded.declared.reads.paths.at(0).getOrElse(""));
+    assertFalse(hasValue(decoded.lastRun), "no run record means never run");
+}
+
+@ Test public fn escapesAndPreservesValueText(): Unit performs TestFailure {
+    let value = " leading and trailing  \n colon: back\\slash \r tab\t end ";
+    let escaped = escapeValue(value);
+    assertEquals(
+        " leading and trailing  \\n colon: back\\\\slash \\r tab\t end ",
+        escaped,
+        "only backslash, line feed, and carriage return are escaped"
+    );
+    assertEquals(value, unescapeValue(escaped).getOrElse(""), "the escape reverses exactly");
+    assertFalse(hasValue(unescapeValue("bad\\q")), "unknown escapes are rejected");
+    assertFalse(hasValue(unescapeValue("trailing\\")), "a trailing escape is rejected");
+    let text = minimal("clean").replace("description: \n", "description:  two: spaces \n");
+    let outcome = decodeMeta(text, "clean");
+    assertTrue(isReadable(outcome), "a description may contain colons and spaces");
+    let decoded = metadataOf(outcome).getOrElse(baseMeta("broken"));
+    assertEquals(" two: spaces ", decoded.description, "only one space after the colon is stripped");
+}
+
+@ Test public fn decodesWindowsLineEndingsAndByteOrderMark(): Unit performs TestFailure {
+    let meta = baseMeta("clean");
+    let encoded = encodeMeta(meta);
+    let windows = "\u{FEFF}" + encoded.replace("\n", "\r\n");
+    let outcome = decodeMeta(windows, "clean");
+    assertTrue(isReadable(outcome), "CRLF endings and a BOM are accepted");
+    assertEquals("clean", metadataOf(outcome).getOrElse(baseMeta("broken")).name);
+}
+
+@ Test public fn requiresDeclaredKeysAndRejectsDuplicates(): Unit performs TestFailure {
+    let encoded = encodeMeta(baseMeta("clean"));
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("declared-time: none\n", ""), "clean")),
+        "a missing declared key is malformed, never false"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("declared-reads: none\n", ""), "clean")),
+        "every declared kind is required"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("format: 1\n", ""), "clean")),
+        "format is required"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded + "description: again\n", "clean")),
+        "a repeated scalar key is malformed"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded + "future: one\nfuture: two\n", "clean")),
+        "any repeated non-repeatable key is malformed"
+    );
+    assertTrue(
+        isMalformed(
+            decodeMeta(encoded.replace("sha256:" + repeatHex("a", 64), "sha256:abc"), "clean")
+        ),
+        "a malformed hash is rejected"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("analyzer: 1", "analyzer: x"), "clean")),
+        "the analyzer version must be an integer"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("name: clean", "name: other"), "clean")),
+        "a disagreeing name is malformed"
+    );
+    assertTrue(
+        isReadable(decodeMeta(encoded + "future: one\n", "clean")),
+        "an unknown key is ignored"
+    );
+}
+
+@ Test public fn distinguishesNewerFormats(): Unit performs TestFailure {
+    let encoded = encodeMeta(baseMeta("clean"));
+    let newer = decodeMeta(encoded.replace("format: 1\n", "format: 2\n"), "clean");
+    assertFalse(isReadable(newer), "a newer format is not readable");
+    assertFalse(isMalformed(newer), "a newer format is not malformed");
+    assertEquals(2, newerFormatOf(newer).getOrElse(0));
+    assertTrue(
+        isMalformed(decodeMeta(encoded.replace("format: 1\n", "format: 0\n"), "clean")),
+        "an older unknown format is malformed"
+    );
+}
+
+@ Test public fn readsOldHashSchemesWithoutTreatingThemAsCurrent(): Unit performs TestFailure {
+    let encoded = encodeMeta(baseMeta("clean"));
+    let old =
+        decodeMeta(encoded.replace("sha256:" + repeatHex("a", 64), "blake3:abc"), "clean");
+    assertTrue(isReadable(old), "an old scheme is still readable");
+    let hash = metadataOf(old).getOrElse(baseMeta("broken")).hash;
+    assertEquals("blake3", hash.scheme);
+    assertFalse(hashIsCurrent(hash), "an old scheme is not current");
+    assertFalse(matchesSource(hash, ""), "an old scheme never matches the source");
+}
+
+@ Test public fn validatesParams(): Unit performs TestFailure {
+    let meta =
+        Metadata.new(
+            "clean",
+            hashA(),
+            1,
+            "",
+            oneParam(MetaParam.new("dir", "Path", Option.Some("."))),
+            allAbsent(),
+            Option.None()
+        );
+    let encoded = encodeMeta(meta);
+    assertTrue(isReadable(decodeMeta(encoded, "clean")), "a param round-trips");
+    assertTrue(
+        isMalformed(decodeMeta(encoded + "param: dir|Path|again\n", "clean")),
+        "a repeated param name is malformed"
+    );
+    assertTrue(isMalformed(decodeMeta(encoded + "param: |Path\n", "clean")), "a param needs a name");
+    assertTrue(isMalformed(decodeMeta(encoded + "param: flag|\n", "clean")), "a param needs a type");
+    let second =
+        Metadata.new(
+            "clean",
+            hashA(),
+            1,
+            "",
+            twoParams(
+                MetaParam.new("dir", "Path", Option.None()),
+                MetaParam.new("other", "Path", Option.None())
+            ),
+            allAbsent(),
+            Option.None()
+        );
+    let decoded =
+        metadataOf(decodeMeta(encodeMeta(second), "clean")).getOrElse(baseMeta("broken"));
+    assertEquals(2, decoded.params.size, "distinct params may repeat the key in order");
+    assertEquals("dir", decoded.params.at(0).getOrElse(emptyParam()).name);
+    assertEquals("other", decoded.params.at(1).getOrElse(emptyParam()).name);
+}
+
+@ Test public fn validatesDeclaredFootprints(): Unit performs TestFailure {
+    let reads = ArrayList<String>.empty();
+    reads.add("one.txt");
+    reads.add("two.txt");
+    let meta =
+        Metadata.new(
+            "clean",
+            hashA(),
+            1,
+            "",
+            ArrayList<MetaParam>.empty(),
+            Declared.new(known(reads), absent(), absent(), absent(), absent()),
+            Option.None()
+        );
+    let encoded = encodeMeta(meta);
+    let decoded =
+        metadataOf(decodeMeta(encoded, "clean")).getOrElse(baseMeta("broken"));
+    assertEquals(2, decoded.declared.reads.paths.size, "declared paths keep their order and count");
+    assertEquals("one.txt", decoded.declared.reads.paths.at(0).getOrElse(""));
+    assertEquals("two.txt", decoded.declared.reads.paths.at(1).getOrElse(""));
+    let base = minimal("clean");
+    assertTrue(
+        isMalformed(
+            decodeMeta(base.replace("declared-reads: none", "declared-reads: known"), "clean")
+        ),
+        "known without a path is malformed"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(base + "declared-path: reads|.\n", "clean")),
+        "a path with an absent kind is malformed"
+    );
+    assertTrue(
+        isMalformed(
+            decodeMeta(
+                base.replace("declared-reads: none", "declared-reads: unknown")
+                    + "declared-path: reads|.\n",
+                "clean"
+            )
+        ),
+        "a path with an unknown kind is malformed"
+    );
+    assertTrue(
+        isMalformed(
+            decodeMeta(
+                base.replace("declared-reads: none", "declared-reads: known")
+                    + "declared-path: time|.\n",
+                "clean"
+            )
+        ),
+        "time has no path kind"
+    );
+    assertTrue(
+        isMalformed(
+            decodeMeta(base.replace("declared-reads: none", "declared-reads: maybe"), "clean")
+        ),
+        "an unknown state is malformed"
+    );
+    let two =
+        minimal("clean").replace("declared-reads: none", "declared-reads: known")
+            + "declared-path: reads|second\n" + "declared-path: reads|first\n";
+    let ordered = metadataOf(decodeMeta(two, "clean")).getOrElse(baseMeta("broken"));
+    assertEquals("second", ordered.declared.reads.paths.at(0).getOrElse(""));
+    assertEquals("first", ordered.declared.reads.paths.at(1).getOrElse(""));
+}
+
+@ Test public fn roundTripsTheLastRun(): Unit performs TestFailure {
+    let run =
+        LastRun.new(true, false, false, true, true, 5, 3, 1234, RunStatus.Failed());
+    let meta = withRun("clean", run);
+    let encoded = encodeMeta(meta);
+    assertTrue(encoded.contains("observed-reads: true\n"), "the read observation is stored");
+    assertTrue(encoded.contains("observed-writes: false\n"), "false is stored explicitly");
+    assertTrue(encoded.contains("observed-planned: 5\n"), "the planned count is stored");
+    assertTrue(encoded.contains("observed-executed: 3\n"), "the executed count is stored");
+    assertTrue(encoded.contains("last-run: 1234\n"), "the run time is stored");
+    assertTrue(encoded.contains("last-status: failed\n"), "the status is stored");
+    let decoded =
+        metadataOf(decodeMeta(encoded, "clean")).getOrElse(baseMeta("broken"));
+    let last = decoded.lastRun.getOrElse(emptyRun());
+    assertTrue(last.reads, "reads survive");
+    assertFalse(last.writes, "false survives");
+    assertFalse(last.moves, "moves survive");
+    assertTrue(last.deletes, "deletes survive");
+    assertTrue(last.time, "time survives");
+    assertEquals(5, last.planned);
+    assertEquals(3, last.executed);
+    assertEquals(1234, last.ranAt);
+    assertTrue(isFailedStatus(last.status), "the status survives");
+}
+
+@ Test public fn rejectsInconsistentRunRecords(): Unit performs TestFailure {
+    let run = LastRun.new(true, false, false, false, false, 5, 5, 1, RunStatus.Ok());
+    let ok = encodeMeta(withRun("clean", run));
+    assertTrue(isReadable(decodeMeta(ok, "clean")), "ok with everything executed is valid");
+    assertTrue(
+        isMalformed(decodeMeta(ok.replace("observed-executed: 5\n", ""), "clean")),
+        "a partial run record is malformed"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(ok.replace("last-status: ok", "last-status: failed"), "clean")),
+        "failed with everything executed is inconsistent"
+    );
+    assertTrue(
+        isMalformed(decodeMeta(ok.replace("observed-reads: true", "observed-reads: yes"), "clean")),
+        "an observation must be true or false"
+    );
+    let failed =
+        LastRun.new(false, false, false, false, false, 5, 3, 1, RunStatus.Failed());
+    assertTrue(
+        isReadable(decodeMeta(encodeMeta(withRun("clean", failed)), "clean")),
+        "a partial run may fail"
+    );
+    let error =
+        LastRun.new(false, false, false, false, false, 5, 1, 1, RunStatus.Error());
+    assertTrue(
+        isMalformed(decodeMeta(encodeMeta(withRun("clean", error)), "clean")),
+        "an error ran nothing"
+    );
+    let errorNone =
+        LastRun.new(false, false, false, false, false, 5, 0, 1, RunStatus.Error());
+    assertTrue(
+        isReadable(decodeMeta(encodeMeta(withRun("clean", errorNone)), "clean")),
+        "an error may run nothing"
+    );
+}
+
+fn baseMeta(name: String): Metadata =
+    Metadata.new(name, hashA(), 1, "", ArrayList<MetaParam>.empty(), allAbsent(), Option.None());
+
+fn withRun(name: String, run: LastRun): Metadata =
+    Metadata.new(name, hashA(), 1, "", ArrayList<MetaParam>.empty(), allAbsent(), Option.Some(run));
+
+fn oneParam(param: MetaParam): ArrayList<MetaParam> {
+    let params = ArrayList<MetaParam>.empty();
+    params.add(param);
+    return params;
+}
+
+fn twoParams(first: MetaParam, second: MetaParam): ArrayList<MetaParam> {
+    let params = ArrayList<MetaParam>.empty();
+    params.add(first);
+    params.add(second);
+    return params;
+}
+
+fn hashA(): ContentHash = ContentHash.new("sha256", repeatHex("a", 64));
+
+fn emptyParam(): MetaParam = MetaParam.new("", "", Option.None());
+
+fn emptyRun(): LastRun =
+    LastRun.new(false, false, false, false, false, 0, 0, 0, RunStatus.Error());
+
+fn absent(): KindFootprint =
+    KindFootprint.new(EffectState.Absent(), ArrayList<String>.empty());
+
+fn known(paths: ArrayList<String>): KindFootprint =
+    KindFootprint.new(EffectState.Known(), paths);
+
+fn unknown(): KindFootprint =
+    KindFootprint.new(EffectState.Unknown(), ArrayList<String>.empty());
+
+fn allAbsent(): Declared =
+    Declared.new(absent(), absent(), absent(), absent(), absent());
+
+fn minimal(name: String): String =
+    "format: 1\n"
+        + "name: "
+        + name
+        + "\n"
+        + "hash: sha256:"
+        + repeatHex("a", 64)
+        + "\n"
+        + "analyzer: 1\n"
+        + "description: \n"
+        + "declared-reads: none\n"
+        + "declared-writes: none\n"
+        + "declared-moves: none\n" + "declared-deletes: none\n" + "declared-time: none\n";
+
+fn isReadable(outcome: MetaOutcome): Boolean =
+    match (outcome) {
+        case MetaOutcome.Readable(meta) -> true;
+        case MetaOutcome.Malformed(problem) -> false;
+        case MetaOutcome.NewerFormat(format) -> false;
+    };
+
+fn isMalformed(outcome: MetaOutcome): Boolean =
+    match (outcome) {
+        case MetaOutcome.Readable(meta) -> false;
+        case MetaOutcome.Malformed(problem) -> true;
+        case MetaOutcome.NewerFormat(format) -> false;
+    };
+
+fn metadataOf(outcome: MetaOutcome): Option<Metadata> =
+    match (outcome) {
+        case MetaOutcome.Readable(meta) -> Option.Some(meta);
+        case MetaOutcome.Malformed(problem) -> Option<Metadata>.None();
+        case MetaOutcome.NewerFormat(format) -> Option<Metadata>.None();
+    };
+
+fn newerFormatOf(outcome: MetaOutcome): Option<Int> =
+    match (outcome) {
+        case MetaOutcome.Readable(meta) -> Option<Int>.None();
+        case MetaOutcome.Malformed(problem) -> Option<Int>.None();
+        case MetaOutcome.NewerFormat(format) -> Option.Some(format);
+    };
+
+fn isKnownState(state: EffectState): Boolean =
+    match (state) {
+        case EffectState.Known() -> true;
+        case _ -> false;
+    };
+
+fn isUnknownState(state: EffectState): Boolean =
+    match (state) {
+        case EffectState.Unknown() -> true;
+        case _ -> false;
+    };
+
+fn isAbsentState(state: EffectState): Boolean =
+    match (state) {
+        case EffectState.Absent() -> true;
+        case _ -> false;
+    };
+
+fn isFailedStatus(status: RunStatus): Boolean =
+    match (status) {
+        case RunStatus.Failed() -> true;
+        case _ -> false;
+    };
+
+fn hasValue<T>(value: Option<T>): Boolean =
+    match (value) {
+        case Option.Some(inner) -> true;
+        case Option.None() -> false;
+    };
+
+fn repeatHex(text: String, count: Int): String {
+    let mut result = "";
+    let mut index = 0;
+    while (index < count) {
+        result = result + text;
+        index = index + 1;
+    }
+    return result;
+}
