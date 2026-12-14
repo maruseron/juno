@@ -52,13 +52,23 @@ public type CheckedTree =
 /// One param of the script, with its checked default value.
 public type CheckedParam = (name: String, kind: ValueType, value: Checked);
 
-/// One def. `kind` is the function type of the def.
-public type CheckedDef = (name: String, kind: ValueType, body: Checked);
+/// One def. `kind` is the function type of the def, and `footprint` is what its body can
+/// do when it runs.
+public type CheckedDef =
+    (name: String, kind: ValueType, body: Checked, footprint: Footprint);
 
-/// One script: its header, its params, its defs, and its checked action.
-public type CheckedScript =
-    (name: String, description: String, params: ArrayList<CheckedParam>,
-     defs: ArrayList<CheckedDef>, kind: ValueType, action: Checked);
+/// One script: its header, its params, its defs, its checked action, and its footprint.
+///
+/// The footprint covers the param defaults and the action, not a def that nothing calls.
+public type CheckedScript = (
+    name: String,
+    description: String,
+    params: ArrayList<CheckedParam>,
+    defs: ArrayList<CheckedDef>,
+    kind: ValueType,
+    action: Checked,
+    footprint: Footprint
+);
 
 public type AnalyzeError = (message: String, line: Int, column: Int);
 

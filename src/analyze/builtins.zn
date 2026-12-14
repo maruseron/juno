@@ -39,6 +39,10 @@ public fn joined(left: Effect, right: Effect): Effect = Effect.new(
     left.usesTime or right.usesTime
 );
 
+/// True when this effect changes the disk or reads it.
+public fn touchesDisk(impact: Effect): Boolean =
+    impact.reads or impact.writes or impact.moves or impact.deletes;
+
 public fn isPure(impact: Effect): Boolean =
        not impact.reads
     and not impact.writes
@@ -79,12 +83,34 @@ public type StepEffect =
       Fixed(impact: Effect)
     | Applied(index: Int);
 
-/// One built-in step: its name, its parameters in order, its result, and its effect.
+/// One built-in step: its name, its parameters in order, its result, its effect, and the
+/// positions of the arguments that name a path.
 ///
 /// The piped value is the first argument, so the first parameter is the collection a step
 /// works on. `list |> map f` is `map(list, f)`.
-public type Step =
-    (name: String, params: ArrayList<ParamSpec>, result: ValueType, impact: StepEffect);
+public type Step = (
+    name: String,
+    params: ArrayList<ParamSpec>,
+    result: ValueType,
+    impact: StepEffect,
+    paths: ArrayList<Int>
+);
+
+/// A step that names no path, such as `now`.
+fn noPath(): ArrayList<Int> = ArrayList<Int>.empty();
+
+fn pathAt(index: Int): ArrayList<Int> {
+    let mut positions = ArrayList<Int>.empty();
+    positions.add(index);
+    return positions;
+}
+
+fn pathsAt(first: Int, second: Int): ArrayList<Int> {
+    let mut positions = ArrayList<Int>.empty();
+    positions.add(first);
+    positions.add(second);
+    return positions;
+}
 
 /// Every built-in step. A script cannot add one.
 public fn steps(): ArrayList<Step> {
@@ -98,7 +124,8 @@ public fn steps(): ArrayList<Step> {
                 optional("recursive", ValueType.BoolType())
             ),
             ValueType.ListType(ValueType.FileType()),
-            StepEffect.Fixed(readEffect())
+            StepEffect.Fixed(readEffect()),
+            pathAt(0)
         )
     );
     table.add(
@@ -106,7 +133,8 @@ public fn steps(): ArrayList<Step> {
             "stat",
             params1(required("path", ValueType.PathType())),
             fallible(ValueType.FileType()),
-            StepEffect.Fixed(readEffect())
+            StepEffect.Fixed(readEffect()),
+            pathAt(0)
         )
     );
     table.add(
@@ -114,7 +142,8 @@ public fn steps(): ArrayList<Step> {
             "read",
             params1(required("file", ValueType.FileType())),
             fallible(ValueType.StrType()),
-            StepEffect.Fixed(readEffect())
+            StepEffect.Fixed(readEffect()),
+            noPath()
         )
     );
     table.add(
@@ -122,7 +151,8 @@ public fn steps(): ArrayList<Step> {
             "write",
             params2(required("path", ValueType.PathType()), required("text", ValueType.StrType())),
             ValueType.UnitType(),
-            StepEffect.Fixed(writeEffect())
+            StepEffect.Fixed(writeEffect()),
+            pathAt(0)
         )
     );
     table.add(
@@ -130,7 +160,8 @@ public fn steps(): ArrayList<Step> {
             "copy",
             params2(required("from", ValueType.PathType()), required("to", ValueType.PathType())),
             ValueType.UnitType(),
-            StepEffect.Fixed(joined(readEffect(), writeEffect()))
+            StepEffect.Fixed(joined(readEffect(), writeEffect())),
+            pathsAt(0, 1)
         )
     );
     table.add(
@@ -138,7 +169,8 @@ public fn steps(): ArrayList<Step> {
             "move",
             params2(required("from", ValueType.PathType()), required("to", ValueType.PathType())),
             ValueType.UnitType(),
-            StepEffect.Fixed(moveEffect())
+            StepEffect.Fixed(moveEffect()),
+            pathsAt(0, 1)
         )
     );
     table.add(
@@ -146,11 +178,12 @@ public fn steps(): ArrayList<Step> {
             "delete",
             params1(required("file", ValueType.FileType())),
             ValueType.UnitType(),
-            StepEffect.Fixed(deleteEffect())
+            StepEffect.Fixed(deleteEffect()),
+            noPath()
         )
     );
     table.add(
-        Step.new("now", params0(), ValueType.TimeType(), StepEffect.Fixed(timeEffect()))
+        Step.new("now", params0(), ValueType.TimeType(), StepEffect.Fixed(timeEffect()), noPath())
     );
     table.add(
         Step.new(
@@ -160,7 +193,8 @@ public fn steps(): ArrayList<Step> {
                 required("step", functionOf(types1(variable("a")), variable("b")))
             ),
             ValueType.ListType(variable("b")),
-            StepEffect.Applied(1)
+            StepEffect.Applied(1),
+            noPath()
         )
     );
     table.add(
@@ -171,7 +205,8 @@ public fn steps(): ArrayList<Step> {
                 required("keep", functionOf(types1(variable("a")), ValueType.BoolType()))
             ),
             ValueType.ListType(variable("a")),
-            StepEffect.Applied(1)
+            StepEffect.Applied(1),
+            noPath()
         )
     );
     table.add(
@@ -186,7 +221,8 @@ public fn steps(): ArrayList<Step> {
                 )
             ),
             variable("b"),
-            StepEffect.Applied(2)
+            StepEffect.Applied(2),
+            noPath()
         )
     );
 

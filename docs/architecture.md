@@ -76,6 +76,9 @@ involved. `now()` reads the clock in the same way.
 - The analyzer can only do this when it can prove the path. When a path is unknown, the
   check is skipped, and the effect summary marks the path as unknown.
 
+These checks need the order of the plan, and the plan is a product of the interpreter. So
+this check waits for that stage. The effect summary does not wait for it.
+
 ## Failure
 
 The plan is not a transaction. Juno does not promise that the disk is unchanged after a
@@ -98,9 +101,12 @@ The analyzer does three jobs, in this order:
 
 The analyzer does not annotate the syntax tree. A syntax node is an immutable value with
 no identity, so it cannot carry a note, and a side table keyed by a node would not work.
-The analyzer builds a second tree with the same shape, and each of its nodes holds the
-source node, the resolved type, and its reference: a param, a def, a local, or a
-built-in step. The interpreter reads the checked tree and never looks a name up again.
+The analyzer builds a second tree with the same shape. Each node holds its type, and each
+name holds where it comes from: a param, a def, a local, or a built-in step. The
+interpreter reads the checked tree and never looks a name up again.
+
+The effect pass then walks that tree once and adds up footprints. The result is one
+footprint for the script and one for each def.
 
 ### Type checking
 
@@ -149,6 +155,14 @@ built-in step. The interpreter reads the checked tree and never looks a name up 
   lists a branch that may not run.
 - The kind of effect is reliable. The path is a bonus: the analyzer gives a path only
   when it can prove one, and writes `unknown` otherwise.
+
+- **A def's effect comes from its body.** A def may call a def that calls it back, so the
+  analyzer fills the table in rounds and stops when nothing changes.
+- **Only what runs counts.** The footprint covers the param defaults and the action. A def
+  that nothing calls adds nothing. A def that `map` applies adds its effect through that
+  call.
+- **A path needs a literal.** `write "./out.txt" "hi"` names its path. When the argument
+  is a param or a field, the kind is still reliable and the summary says `paths unknown`.
 
 ### Two footprints
 
@@ -208,4 +222,5 @@ The limits are constants in the program. Make one a setting only when a user ask
 ## Deferred
 
 Not in the first version: a script cache, a step defined in a script, modules, a setting
-for each limit, and a plan preview of more than one line per entry.
+for each limit, a plan preview of more than one line per entry, and the path conflict
+checks, which need the plan order.

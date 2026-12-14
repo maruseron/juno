@@ -151,6 +151,62 @@ public fn rejectsAnEmptyListWithNoType(): Unit performs TestFailure {
     assertTrue(failed(outcome), "an empty list needs a type from somewhere");
 }
 
+@Test
+public fn reportsTheFootprintOfTheCleanLogsScript(): Unit performs TestFailure {
+    let script = scriptOf(checked(cleanLogs));
+    assertEquals("read delete time (paths unknown)", footprintText(script.footprint));
+}
+
+@Test
+public fn reportsTheFootprintOfADef(): Unit performs TestFailure {
+    let script = scriptOf(checked(cleanLogs));
+    assertEquals("time", footprintText(defFootprint(script, "stale")));
+}
+
+@Test
+public fn namesThePathAWriteGives(): Unit performs TestFailure {
+    let script = scriptOf(checked("script t \"d\"\nwrite \"./out.txt\" \"hi\"\n"));
+    assertEquals("write (path: ./out.txt)", footprintText(script.footprint));
+}
+
+/// `map` applies `delete`, so a script that maps it deletes.
+@Test
+public fn takesTheEffectOfTheFunctionThatMapApplies(): Unit performs TestFailure {
+    let script = scriptOf(checked("script t \"d\"\nparam p: Path = \".\"\n\nfiles p |> map delete\n"));
+    assertEquals("read delete (paths unknown)", footprintText(script.footprint));
+}
+
+/// A def that nothing reaches does nothing, so its effect stays out of the script.
+@Test
+public fn leavesOutADefThatNothingCalls(): Unit performs TestFailure {
+    let script = scriptOf(
+        checked(
+            "script t \"d\"\nparam p: Path = \".\"\n\n" +
+            "def gone(f: File) -> Unit = delete f\n\nnow()\n"
+        )
+    );
+    assertEquals("time", footprintText(script.footprint));
+    assertEquals("delete (paths unknown)", footprintText(defFootprint(script, "gone")));
+}
+
+@Test
+public fn takesTheEffectOfBothBranchesOfAnIf(): Unit performs TestFailure {
+    let script = scriptOf(
+        checked("script t \"d\"\nparam p: Path = \".\"\n\nif true then stat p else stat \".\"\n")
+    );
+    assertEquals("read (path: ., paths unknown)", footprintText(script.footprint));
+}
+
+/// A def that calls itself must not spin the analysis.
+@Test
+public fn readsADefThatCallsItself(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\nparam p: Path = \".\"\n\ndef again(f: File) -> Int = again f\n\n1\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("none", footprintText(scriptOf(outcome).footprint));
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -191,9 +247,17 @@ fn scriptOf(outcome: AnalyzeOutcome): CheckedScript = match (outcome.script) {
         ArrayList<CheckedParam>.empty(),
         ArrayList<CheckedDef>.empty(),
         ValueType.UnitType(),
-        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral())
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral()),
+        emptyFootprint()
     );
 };
+
+fn defFootprint(script: CheckedScript, name: String): Footprint {
+    for (let item in script.defs) {
+        if (item.name == name) return item.footprint;
+    }
+    return emptyFootprint();
+}
 
 fn defKind(script: CheckedScript, name: String): ValueType {
     for (let item in script.defs) {
@@ -218,20 +282,20 @@ fn paramKind(script: CheckedScript, name: String): ValueType {
 
 /// The argument a call gives at this position, counting from zero.
 fn argumentAtPosition(node: Checked, index: Int): Checked = match (node.tree) {
-    case CheckedTree.Call(callee, args) -> argumentAt(args, index);
+    case CheckedTree.Call(callee, args) -> argumentInList(args, index);
     case _ -> Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
 };
 
-fn argumentAt(args: ArrayList<CheckedArg>, index: Int): Checked {
+fn argumentInList(args: ArrayList<CheckedArg>, index: Int): Checked {
     let mut count = 0;
     for (let item in args) {
-        if (count == index) return argumentValue(item);
+        if (count == index) return argumentOf(item);
         count = count + 1;
     }
     return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
 }
 
-fn argumentValue(arg: CheckedArg): Checked = match (arg) {
+fn argumentOf(arg: CheckedArg): Checked = match (arg) {
     case CheckedArg.CheckedPositional(value) -> value;
     case CheckedArg.CheckedNamed(name, value) -> value;
 };

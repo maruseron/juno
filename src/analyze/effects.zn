@@ -1,0 +1,288 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+
+// ---------------------------------------------------------------------------
+// The footprint
+// ---------------------------------------------------------------------------
+
+/// What a script or a def can do, and the paths it can name.
+///
+/// The kind of effect is reliable. A path is a bonus: it is listed only when the analyzer
+/// can prove it, and `unknown` says that some path is not known. A script that deletes a
+/// file from a list of files knows the kind and not the paths.
+public type Footprint = (impact: Effect, paths: ArrayList<String>, unknown: Boolean);
+
+/// The footprint of one def, by name.
+public type DefFootprint = (name: String, footprint: Footprint);
+
+public fn emptyFootprint(): Footprint =
+    Footprint.new(noEffect(), ArrayList<String>.empty(), false);
+
+/// A footprint that names no kind but admits that it cannot see everything.
+fn unknownFootprint(): Footprint = Footprint.new(noEffect(), ArrayList<String>.empty(), true);
+
+public fn mergeFootprints(left: Footprint, right: Footprint): Footprint {
+    let mut paths = ArrayList<String>.empty();
+    for (let item in left.paths) paths.add(item);
+    for (let item in right.paths) paths.add(item);
+    return Footprint.new(
+        joined(left.impact, right.impact),
+        paths,
+        left.unknown or right.unknown
+    );
+}
+
+/// The footprint as one line: `read (path: .)`, `time`, `read delete (paths unknown)`.
+public fn footprintText(footprint: Footprint): String {
+    let mut text = effectText(footprint.impact);
+    let mut notes = ArrayList<String>.empty();
+    if (footprint.paths.size > 0) notes.add("path: " + pathText(footprint.paths));
+    if (footprint.unknown) notes.add("paths unknown");
+    if (notes.size > 0) text = text + " (" + noteText(notes) + ")";
+    return text;
+}
+
+fn noteText(notes: ArrayList<String>): String {
+    let mut text = "";
+    for (let item in notes) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item;
+    }
+    return text;
+}
+
+fn pathText(paths: ArrayList<String>): String {
+    let mut text = "";
+    for (let item in paths) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item;
+    }
+    return text;
+}
+
+// ---------------------------------------------------------------------------
+// Defs
+// ---------------------------------------------------------------------------
+
+/// The footprint of every def.
+///
+/// A def may call a def that calls it back, so the table is filled in rounds. An effect
+/// only ever gains kinds, so the table stops changing after a few rounds.
+public fn defFootprints(defs: ArrayList<CheckedDef>): ArrayList<DefFootprint> {
+    let mut table = ArrayList<DefFootprint>.empty();
+    for (let item in defs) table.add(DefFootprint.new(item.name, emptyFootprint()));
+    let mut round = 0;
+    while (round <= defs.size) {
+        let mut next = ArrayList<DefFootprint>.empty();
+        for (let item in defs) {
+            next.add(DefFootprint.new(item.name, footprintOf(item.body, table)));
+        }
+        table = next;
+        round = round + 1;
+    }
+    return table;
+}
+
+public fn namedFootprint(name: String, table: ArrayList<DefFootprint>): Footprint {
+    for (let item in table) {
+        if (item.name == name) return item.footprint;
+    }
+    return emptyFootprint();
+}
+
+/// The footprint of the script: its param defaults, then its action.
+///
+/// A def that the action never reaches does nothing, so it adds nothing. A def that the
+/// action passes to `map`, `filter`, or `fold` adds its effect through that call.
+public fn scriptFootprint(
+    params: ArrayList<CheckedParam>,
+    action: Checked,
+    table: ArrayList<DefFootprint>
+): Footprint {
+    let mut summary = emptyFootprint();
+    for (let item in params) {
+        summary = mergeFootprints(summary, footprintOf(item.value, table));
+    }
+    return mergeFootprints(summary, footprintOf(action, table));
+}
+
+// ---------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------
+
+public fn footprintOf(node: Checked, table: ArrayList<DefFootprint>): Footprint =
+    match (node.tree) {
+        case CheckedTree.IntLiteral(number) -> emptyFootprint();
+        case CheckedTree.FloatLiteral(number) -> emptyFootprint();
+        case CheckedTree.StrLiteral(text) -> emptyFootprint();
+        case CheckedTree.BoolLiteral(flag) -> emptyFootprint();
+        case CheckedTree.UnitLiteral() -> emptyFootprint();
+        case CheckedTree.Name(origin) -> emptyFootprint();
+        case CheckedTree.Call(callee, args) -> callFootprint(callee, args, table);
+        case CheckedTree.FieldRead(target, name) -> footprintOf(target, table);
+        case CheckedTree.FieldCall(target, name, args) -> unknownFootprint();
+        case CheckedTree.Binary(op, left, right) ->
+            mergeFootprints(footprintOf(left, table), footprintOf(right, table));
+        case CheckedTree.Negate(operand) -> footprintOf(operand, table);
+        case CheckedTree.Not(operand) -> footprintOf(operand, table);
+        case CheckedTree.If(condition, whenTrue, whenFalse) -> mergeFootprints(
+            footprintOf(condition, table),
+            mergeFootprints(footprintOf(whenTrue, table), footprintOf(whenFalse, table))
+        );
+        case CheckedTree.Let(name, kind, value, body) ->
+            mergeFootprints(footprintOf(value, table), footprintOf(body, table));
+        case CheckedTree.Lambda(params, body) -> footprintOf(body, table);
+        case CheckedTree.ListValue(items) -> itemsFootprint(items, table);
+        case CheckedTree.RecordValue(fields) -> fieldsFootprint(fields, table);
+    };
+
+fn itemsFootprint(items: ArrayList<Checked>, table: ArrayList<DefFootprint>): Footprint {
+    let mut summary = emptyFootprint();
+    for (let item in items) summary = mergeFootprints(summary, footprintOf(item, table));
+    return summary;
+}
+
+fn fieldsFootprint(fields: ArrayList<CheckedField>, table: ArrayList<DefFootprint>): Footprint {
+    let mut summary = emptyFootprint();
+    for (let item in fields) {
+        summary = mergeFootprints(summary, footprintOf(item.value, table));
+    }
+    return summary;
+}
+
+fn callFootprint(
+    callee: Checked,
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint = mergeFootprints(
+    targetFootprint(callee, args, table),
+    argumentsFootprint(args, table)
+);
+
+/// The effect of the step itself. The effect of its arguments is added on top.
+fn targetFootprint(
+    callee: Checked,
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint = match (callee.tree) {
+    case CheckedTree.Name(origin) -> stageFootprint(origin, args, table);
+    case _ -> emptyFootprint();
+};
+
+fn stageFootprint(
+    origin: Origin,
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint = match (origin) {
+    case Origin.Builtin(name) -> builtinFootprint(name, args, table);
+    case Origin.Def(name) -> namedFootprint(name, table);
+    case _ -> unknownFootprint();
+};
+
+fn builtinFootprint(
+    name: String,
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint = match (lookup(name)) {
+    case Option.Some(step) -> stepFootprint(step, args, table);
+    case Option.None() -> unknownFootprint();
+};
+
+fn stepFootprint(
+    step: Step,
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint = match (step.impact) {
+    case StepEffect.Fixed(impact) -> fixedFootprint(step, impact, args);
+    case StepEffect.Applied(index) -> appliedFootprint(argumentAt(args, index), table);
+};
+
+/// A step that applies a function carries the effect of that function.
+fn appliedFootprint(value: Checked, table: ArrayList<DefFootprint>): Footprint =
+    match (value.tree) {
+        case CheckedTree.Name(origin) -> valueFootprint(origin, table);
+        case CheckedTree.Lambda(params, body) -> footprintOf(body, table);
+        case _ -> unknownFootprint();
+    };
+
+fn valueFootprint(origin: Origin, table: ArrayList<DefFootprint>): Footprint = match (origin) {
+    case Origin.Builtin(name) -> builtinValue(name);
+    case Origin.Def(name) -> namedFootprint(name, table);
+    case _ -> unknownFootprint();
+};
+
+/// A built-in step used as a value, as `delete` is in `map delete`.
+fn builtinValue(name: String): Footprint = match (lookup(name)) {
+    case Option.Some(step) -> valueOfStep(step);
+    case Option.None() -> unknownFootprint();
+};
+
+fn valueOfStep(step: Step): Footprint = match (step.impact) {
+    case StepEffect.Fixed(impact) ->
+        Footprint.new(impact, ArrayList<String>.empty(), touchesDisk(impact));
+    case StepEffect.Applied(index) -> unknownFootprint();
+};
+
+fn fixedFootprint(step: Step, impact: Effect, args: ArrayList<CheckedArg>): Footprint {
+    let mut unknown = false;
+    if (not allLiterals(step.paths, args)) unknown = true;
+    if (touchesDisk(impact) and step.paths.size == 0) unknown = true;
+    return Footprint.new(impact, literalsOf(step.paths, args), unknown);
+}
+
+fn allLiterals(positions: ArrayList<Int>, args: ArrayList<CheckedArg>): Boolean {
+    for (let position in positions) {
+        if (not hasLiteral(literalOf(argumentAt(args, position)))) return false;
+    }
+    return true;
+}
+
+fn literalsOf(positions: ArrayList<Int>, args: ArrayList<CheckedArg>): ArrayList<String> {
+    let mut paths = ArrayList<String>.empty();
+    for (let position in positions) {
+        let found = literalOf(argumentAt(args, position));
+        if (hasLiteral(found)) paths.add(literalText(found));
+    }
+    return paths;
+}
+
+fn literalOf(value: Checked): Option<String> = match (value.tree) {
+    case CheckedTree.StrLiteral(text) -> Option.Some(text);
+    case _ -> Option<String>.None();
+};
+
+fn hasLiteral(found: Option<String>): Boolean = match (found) {
+    case Option.Some(text) -> true;
+    case Option.None() -> false;
+};
+
+fn literalText(found: Option<String>): String = match (found) {
+    case Option.Some(text) -> text;
+    case Option.None() -> "";
+};
+
+fn argumentAt(args: ArrayList<CheckedArg>, index: Int): Checked {
+    let mut count = 0;
+    for (let item in args) {
+        if (count == index) return argumentValue(item);
+        count = count + 1;
+    }
+    return Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral());
+}
+
+fn argumentValue(arg: CheckedArg): Checked = match (arg) {
+    case CheckedArg.CheckedPositional(value) -> value;
+    case CheckedArg.CheckedNamed(name, value) -> value;
+};
+
+fn argumentsFootprint(
+    args: ArrayList<CheckedArg>,
+    table: ArrayList<DefFootprint>
+): Footprint {
+    let mut summary = emptyFootprint();
+    for (let item in args) {
+        summary = mergeFootprints(summary, footprintOf(argumentValue(item), table));
+    }
+    return summary;
+}

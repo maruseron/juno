@@ -123,13 +123,36 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
         params.add(CheckedParam.new(item.name, kind, value));
     }
 
-    let mut defs = ArrayList<CheckedDef>.empty();
+    let mut checkedDefs = ArrayList<CheckedDef>.empty();
     for (let item in script.defs) {
-        defs.add(checkDef(item, scope, errors));
+        checkedDefs.add(checkDef(item, scope, errors));
     }
 
     let action = checkExpression(script.action, scope, Option<ValueType>.None(), errors);
-    return CheckedScript.new(script.name, script.description, params, defs, action.kind, action);
+
+    // The effect of a def comes from its body, and a def may call a def that calls it
+    // back, so the footprints settle after the bodies are known.
+    let table = defFootprints(checkedDefs);
+    let mut defs = ArrayList<CheckedDef>.empty();
+    for (let item in checkedDefs) {
+        defs.add(
+            CheckedDef.new(
+                item.name,
+                item.kind,
+                item.body,
+                namedFootprint(item.name, table)
+            )
+        );
+    }
+    return CheckedScript.new(
+        script.name,
+        script.description,
+        params,
+        defs,
+        action.kind,
+        action,
+        scriptFootprint(params, action, table)
+    );
 }
 
 fn addBinding(
@@ -211,7 +234,8 @@ fn checkDef(
         "the body of \"" + item.name + "\"",
         errors
     );
-    return CheckedDef.new(item.name, ValueType.FunctionType(kinds, result), body);
+    // The footprint of the body is filled in once every body is checked.
+    return CheckedDef.new(item.name, ValueType.FunctionType(kinds, result), body, emptyFootprint());
 }
 
 // ---------------------------------------------------------------------------
