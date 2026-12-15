@@ -2,6 +2,7 @@ package analyze;
 
 import zeron.collections.ArrayList;
 import parse.BinaryOp;
+import parse.PatternValue;
 
 /// Where a name comes from. The interpreter reads values by this origin, so it never has
 /// to look a name up again.
@@ -51,7 +52,18 @@ public type CheckedTree =
     | Let(name: String, kind: ValueType, value: Checked, body: Checked)
     | Lambda(params: ArrayList<CheckedLocal>, body: Checked)
     | ListValue(items: ArrayList<Checked>)
-    | RecordValue(fields: ArrayList<CheckedField>);
+    | RecordValue(fields: ArrayList<CheckedField>)
+    | Match(value: Checked, arms: ArrayList<CheckedArm>);
+
+/// One arm of a match: its checked pattern and its body.
+public type CheckedArm = (shape: CheckedPattern, body: Checked);
+
+/// One pattern of a match, after the analyzer tied it to the value's type.
+public type CheckedPattern =
+      IgnorePattern
+    | BindPattern(name: String, kind: ValueType)
+    | TagPattern(name: String, item: Option<CheckedPattern>)
+    | ValuePattern(value: PatternValue);
 
 /// One param of the script. `value` is its checked default, or `None` when it is required.
 public type CheckedParam = (name: String, kind: ValueType, value: Option<Checked>);

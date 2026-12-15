@@ -56,9 +56,31 @@ public type Expr =
     | Let(name: String, declared: Option<TypeRef>, value: Node, body: Node)
     | Lambda(params: ArrayList<String>, body: Node)
     | ListValue(items: ArrayList<Node>)
-    | RecordValue(fields: ArrayList<FieldValue>);
+    | RecordValue(fields: ArrayList<FieldValue>)
+    | Match(value: Node, arms: ArrayList<MatchArm>);
 
 public type FieldValue = (name: String, value: Node);
+
+/// One arm of a match: a pattern and the value its body gives.
+public type MatchArm = (shape: Pattern, body: Node);
+
+/// One pattern of a match arm.
+///
+/// A name that starts with a lowercase letter binds the value. A name that starts with
+/// a capital names a case, as `Some(x)`, `None`, `File`, or `Directory`.
+public type Pattern =
+      WildPattern
+    | NamePattern(name: String)
+    | LiteralPattern(value: PatternValue)
+    | CasePattern(name: String, item: Option<Pattern>);
+
+/// A literal in a pattern.
+public type PatternValue =
+      PatternInt(value: Int)
+    | PatternFloat(value: Float)
+    | PatternStr(text: String)
+    | PatternBool(flag: Boolean)
+    | PatternUnit;
 
 public type Param = (name: String, kind: TypeRef);
 

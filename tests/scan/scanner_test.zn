@@ -65,6 +65,18 @@ public fn dropsOnlyTheFirstBreakBeforeABlankLine(): Unit performs TestFailure {
 }
 
 @Test
+public fn scansTheWildcardAndClosesTheLineBeforeABracket(): Unit performs TestFailure {
+    let outcome = scan("f(\n  a\n)\nmatch x { _ -> 1 }\n");
+    assertFalse(hasProblem(outcome), "the wildcard must scan");
+    assertEquals(
+        "Identifier LeftParen Identifier RightParen Newline KwMatch Identifier LeftBrace " +
+        "Underscore Arrow IntLiteral RightBrace Newline Eof",
+        kindNames(outcome.tokens)
+    );
+    assertTrue(hasProblem(scan("_x\n")), "a name cannot start with _");
+}
+
+@Test
 public fn dropsTheLineBreakBeforeThenAndElse(): Unit performs TestFailure {
     let outcome = scan("if c\nthen 1\nelse 2\n");
     assertEquals(
@@ -222,6 +234,7 @@ fn kindName(kind: TokenKind): String = match (kind) {
     case TokenKind.KwElse() -> "KwElse";
     case TokenKind.KwLet() -> "KwLet";
     case TokenKind.KwIn() -> "KwIn";
+    case TokenKind.KwMatch() -> "KwMatch";
     case TokenKind.LeftParen() -> "LeftParen";
     case TokenKind.RightParen() -> "RightParen";
     case TokenKind.LeftBracket() -> "LeftBracket";
@@ -246,6 +259,7 @@ fn kindName(kind: TokenKind): String = match (kind) {
     case TokenKind.Greater() -> "Greater";
     case TokenKind.GreaterEqual() -> "GreaterEqual";
     case TokenKind.Backslash() -> "Backslash";
+    case TokenKind.Underscore() -> "Underscore";
     case TokenKind.Newline() -> "Newline";
     case TokenKind.Eof() -> "Eof";
 };

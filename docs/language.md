@@ -76,9 +76,11 @@ Decided already:
   see paths.
 - **`File` is a record.** It holds `path`, `name`, `ext`, `size`, `modified`, `kind`.
   The language has the record type and record literal this needs. See
-  [grammar.ebnf](grammar.ebnf).
+  [grammar.ebnf](grammar.ebnf). `kind` is a `FileKind`, and its values are `File` and
+  `Directory`.
 - **Two error types.** `Result a FsError` for a file step that can fail, and `Option a`
-  for a value that may be missing. There is no nullable type.
+  for a value that may be missing. There is no nullable type. An `FsError` has one
+  field, `message: Str`.
 - **Type arguments follow the name.** A type constructor takes its arguments like a
   call: `List File`, `Option (List File)`, `Result Str FsError`. A lowercase name is a
   type variable: `List a`. One function argument needs no parentheses, so a built-in
@@ -100,6 +102,10 @@ are settled for it.
   where the function is used.
 - **Records.** `{ path: Path, size: Int }` is a type, `{ path = p, size = 3 }` is a
   value, and `.size` reads a field.
+- **Value calls.** A dot on a value calls it: `text.trim()`, `n.toString()`,
+  `dir.join("out.txt")`. See the table below.
+- **Match.** `match value { Some(n) -> ..., None -> ... }` reads an `Option`, a `Result`,
+  a `FileKind`, a `Bool`, or any value by literal. See the table below.
 - **Loops.** There is no loop statement. `map`, `filter`, and `fold` iterate. `fold` is
   the general form.
 - **Params from the command line.** Each flag names a param: `--days 7` or `--days=7`
@@ -140,6 +146,99 @@ step is the value it works on.
 A step that changes a file returns `Unit`. It adds one entry to the plan, and only the
 executor can fail. A step that reads the disk at once returns a `Result`, because it can
 fail while the script runs.
+
+### Calls on a value
+
+A call on a value uses a dot. The value on the left is the receiver. The receiver is not
+one of the arguments.
+
+```text
+" a,b ".trim().split(",").length()
+```
+
+A call is pure: it reads or makes a value, and it adds no effect. A call takes positional
+arguments only. Inside parentheses an argument is any expression, so
+`startsWith("a" + "b")` and `f(-1)` work. After a name without parentheses, an argument
+is one value: `f a + b` means `(f a) + b`. To pass `a + b` to `f` that way, write
+`f (a + b)`.
+
+| Receiver | Call | Result |
+| --- | --- | --- |
+| `Str` | `length()` | `Int` |
+| `Str` | `trim()` | `Str` |
+| `Str` | `toLowerCase()` | `Str` |
+| `Str` | `toUpperCase()` | `Str` |
+| `Str` | `startsWith(text: Str)` | `Bool` |
+| `Str` | `endsWith(text: Str)` | `Bool` |
+| `Str` | `contains(text: Str)` | `Bool` |
+| `Str` | `split(separator: Str)` | `List Str` |
+| `Str` | `replace(from: Str, to: Str)` | `Str` |
+| `Str` | `toInt()` | `Option Int` |
+| `Str`, `Int`, `Float`, `Bool`, `Time`, `Duration`, `Path` | `toString()` | `Str` |
+| `Path` | `join(child: Str)` | `Path` |
+| `Path` | `parent()` | `Option Path` |
+| `List a` | `length()` | `Int` |
+
+- `split` splits on literal text. An empty separator gives a list with the whole text.
+  Empty parts stay, so `"a,b,".split(",")` has three items.
+- `replace` replaces every occurrence of the literal text.
+- `toInt()` is strict: no whitespace and no trailing text. Text that is not an integer
+  gives `Option.None()`.
+- `toString()` on a `Time` is UTC ISO-8601 text with second precision, such as
+  `2026-12-15T13:52:21Z`. On a `Duration` it is `2d 3h 4m 5s`. Zero parts are left out,
+  and a zero duration is `0s`.
+- `join` resolves the child against the path and normalizes the result. An absolute child
+  replaces the base.
+- `parent()` gives `Option.None()` when the path has no parent, such as a bare name `a`.
+- An `Option` result, such as the one from `toInt()` or `parent()`, is read with
+  `match`.
+- A field is not a call. `f.size` reads a field; `text.length()` calls. The check names
+  the right form when the two are swapped.
+
+### Match
+
+`match` tests one value against patterns in order. The first pattern that fits runs its
+body, and no other arm runs.
+
+```text
+match "42".toInt() {
+  Some(n) -> n + 1,
+  None -> 0
+}
+```
+
+- Shape: `match value { pattern -> body, pattern -> body }`. A comma separates the arms,
+  and a comma before `}` is allowed.
+- The value is one value with its postfixes: a name, a call, a field, or a literal. Write
+  `match (a + b) { ... }` with parentheses for a larger expression.
+- `match` is an expression, so it works anywhere a value goes: `f(match x { ... })`.
+- Every arm has the same type. That type is the type of the `match`.
+- A name in a pattern is visible only in that arm.
+
+| Pattern | Meaning |
+| --- | --- |
+| `_` | matches any value and binds nothing |
+| `other` | a lowercase name binds the whole value |
+| `"a"`, `1`, `-1`, `true`, `()` | a literal matches that value |
+| `None`, `File`, `Directory` | a capital name matches that case |
+| `Some(x)`, `Ok(text)`, `Err(e)` | a case with one name, or `_` |
+
+- A name in a pattern that starts with a capital is a case. A lowercase name binds.
+- The cases of `Option` are `Some(x)` and `None`. The cases of `Result` are `Ok(x)` and
+  `Err(e)`, and `e` is an `FsError`. The cases of `FileKind` are `File` and
+  `Directory`.
+- The check requires every case, or an arm that fits every value:
+  - `Option a`: `Some` and `None`.
+  - `Result a e`: `Ok` and `Err`.
+  - `FileKind`: `File` and `Directory`.
+  - `Bool`: `true` and `false`.
+  - `Unit`: `()`.
+  - `Str`, `Int`, `List`, records, `File`: a catch-all arm such as `other -> ...` is
+    needed.
+- An arm after one that fits every value, or a repeated case, is an error: `this arm of
+  "match" can never run`. A missing case is an error: `this match can miss None`.
+- The effect of a `match` is the effect of its value and of every arm, because the
+  analyzer cannot know which arm runs. At run time, only the chosen arm runs.
 
 The language is called Juno. The implementation stays in Zeron, in `src/`.
 

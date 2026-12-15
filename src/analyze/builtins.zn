@@ -305,10 +305,18 @@ public fn isVariableName(name: String): Boolean =
 /// The type of a field, or `Option.None()` when the owner has no such field.
 public fn fieldType(owner: ValueType, name: String): Option<ValueType> = match (owner) {
     case ValueType.FileType() -> findIn(fileFields(), name);
+    case ValueType.FsErrorType() -> findIn(fsErrorFields(), name);
     case ValueType.IntType() -> findIn(intFields(), name);
     case ValueType.DurationType() -> findIn(durationFields(), name);
     case _ -> Option<ValueType>.None();
 };
+
+/// An error from a file step. The message says what went wrong.
+fn fsErrorFields(): ArrayList<NamedType> {
+    let mut table = ArrayList<NamedType>.empty();
+    table.add(NamedType.new("message", ValueType.StrType()));
+    return table;
+}
 
 fn fileFields(): ArrayList<NamedType> {
     let mut table = ArrayList<NamedType>.empty();
@@ -340,6 +348,116 @@ fn durationFields(): ArrayList<NamedType> {
     table.add(NamedType.new("seconds", ValueType.IntType()));
     return table;
 }
+
+// ---------------------------------------------------------------------------
+// Calls on a value
+// ---------------------------------------------------------------------------
+/// One call a value offers: its name, its parameters in order, and its result.
+///
+/// A call is written with a dot and the value as its receiver, as `text.trim()`. The
+/// receiver is the value the call sits on, so it is not a parameter here. A call is pure:
+/// it reads or makes a value and has no effect.
+public type CallSpec = (name: String, params: ArrayList<ParamSpec>, result: ValueType);
+
+/// The call a value of this type offers under this name, or `Option.None()`.
+public fn callSpec(owner: ValueType, name: String): Option<CallSpec> =
+    match (owner) {
+        case ValueType.StrType() -> textCall(name);
+        case ValueType.IntType() -> intCall(name);
+        case ValueType.FloatType() -> floatCall(name);
+        case ValueType.BoolType() -> boolCall(name);
+        case ValueType.TimeType() -> timeCall(name);
+        case ValueType.DurationType() -> durationCall(name);
+        case ValueType.PathType() -> pathCall(name);
+        case ValueType.ListType(item) -> listCall(name);
+        case _ -> Option<CallSpec>.None();
+    };
+
+fn textCall(name: String): Option<CallSpec> {
+    if (name == "length") return someCall(name, params0(), ValueType.IntType());
+    if (name == "trim") return someCall(name, params0(), ValueType.StrType());
+    if (name == "toLowerCase") return someCall(name, params0(), ValueType.StrType());
+    if (name == "toUpperCase") return someCall(name, params0(), ValueType.StrType());
+    if (name == "toString") return someCall(name, params0(), ValueType.StrType());
+    if (name == "toInt") {
+        return someCall(name, params0(), ValueType.OptionType(ValueType.IntType()));
+    }
+    if (name == "startsWith") {
+        return someCall(
+            name,
+            params1(required("text", ValueType.StrType())),
+            ValueType.BoolType()
+        );
+    }
+    if (name == "endsWith") {
+        return someCall(
+            name,
+            params1(required("text", ValueType.StrType())),
+            ValueType.BoolType()
+        );
+    }
+    if (name == "contains") {
+        return someCall(
+            name,
+            params1(required("text", ValueType.StrType())),
+            ValueType.BoolType()
+        );
+    }
+    if (name == "split") {
+        return someCall(
+            name,
+            params1(required("separator", ValueType.StrType())),
+            ValueType.ListType(ValueType.StrType())
+        );
+    }
+    if (name == "replace") {
+        return someCall(
+            name,
+            params2(required("from", ValueType.StrType()), required("to", ValueType.StrType())),
+            ValueType.StrType()
+        );
+    }
+    return Option<CallSpec>.None();
+}
+
+fn intCall(name: String): Option<CallSpec> = textOfCall(name);
+
+fn floatCall(name: String): Option<CallSpec> = textOfCall(name);
+
+fn boolCall(name: String): Option<CallSpec> = textOfCall(name);
+
+fn timeCall(name: String): Option<CallSpec> = textOfCall(name);
+
+fn durationCall(name: String): Option<CallSpec> = textOfCall(name);
+
+/// The one call that Int, Float, Bool, Time, and Duration share.
+fn textOfCall(name: String): Option<CallSpec> {
+    if (name == "toString") return someCall(name, params0(), ValueType.StrType());
+    return Option<CallSpec>.None();
+}
+
+fn pathCall(name: String): Option<CallSpec> {
+    if (name == "toString") return someCall(name, params0(), ValueType.StrType());
+    if (name == "join") {
+        return someCall(
+            name,
+            params1(required("child", ValueType.StrType())),
+            ValueType.PathType()
+        );
+    }
+    if (name == "parent") {
+        return someCall(name, params0(), ValueType.OptionType(ValueType.PathType()));
+    }
+    return Option<CallSpec>.None();
+}
+
+fn listCall(name: String): Option<CallSpec> {
+    if (name == "length") return someCall(name, params0(), ValueType.IntType());
+    return Option<CallSpec>.None();
+}
+
+fn someCall(name: String, params: ArrayList<ParamSpec>, result: ValueType): Option<CallSpec> =
+    Option.Some(CallSpec.new(name, params, result));
 
 /// The type of the first entry with this name, or `Option.None()`.
 fn findIn(table: ArrayList<NamedType>, name: String): Option<ValueType> {

@@ -11,4 +11,6 @@ public external class HostRuntime = "juno.host.HostRuntime" {
     public static interactive(): Boolean;
     /// The SHA-256 of the UTF-8 text as lowercase hex.
     public static sha256(text: String): String;
+    /// The time in UTC as ISO-8601 text with second precision, such as 2026-12-15T13:52:21Z.
+    public static formatTime(millis: Long): String;
 }

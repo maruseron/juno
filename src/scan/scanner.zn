@@ -80,6 +80,17 @@ fn scanAll(text: String): ScanOutcome {
             continue;
         }
 
+        // The wildcard `_` stands alone. A name cannot start with `_`.
+        if (code == 95) {
+            if (isNamePart(codeAt(text, index + 1))) {
+                return failure(tokens, "a name cannot start with _", line, column);
+            }
+            tokens.add(Token.new(TokenKind.Underscore(), "_", line, column));
+            index += 1;
+            column += 1;
+            continue;
+        }
+
         // A name or a keyword: a letter, then letters, digits, or _.
         if (isLetter(code)) {
             let start = index;
@@ -301,8 +312,9 @@ fn scanAll(text: String): ScanOutcome {
 /// Removes the line breaks that do not end a line.
 ///
 /// A break is dropped when the last kept token is a binary operator, `|>`, `=`, `,`, `->`,
-/// or an open bracket. A break is also dropped when the next token is `in`, `then`, or
-/// `else`. Only the first break in a run is dropped, so a blank line still ends the line.
+/// or an open bracket. A break is also dropped when the next token is `in`, `then`,
+/// `else`, or a closing bracket `)`, `]`, `}`. Only the first break in a run is dropped,
+/// so a blank line still ends the line.
 fn joinLines(tokens: ArrayList<Token>): ArrayList<Token> {
     let mut kept = ArrayList<Token>.empty();
     let mut pending = 0;
@@ -375,6 +387,9 @@ fn joinsLine(kind: TokenKind): Boolean = match (kind) {
     case TokenKind.KwIn() -> true;
     case TokenKind.KwThen() -> true;
     case TokenKind.KwElse() -> true;
+    case TokenKind.RightParen() -> true;
+    case TokenKind.RightBracket() -> true;
+    case TokenKind.RightBrace() -> true;
     case _ -> false;
 };
 
@@ -417,6 +432,7 @@ fn keywordKind(name: String): TokenKind {
     if (name == "else") return TokenKind.KwElse();
     if (name == "let") return TokenKind.KwLet();
     if (name == "in") return TokenKind.KwIn();
+    if (name == "match") return TokenKind.KwMatch();
     return TokenKind.Identifier();
 }
 

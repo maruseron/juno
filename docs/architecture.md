@@ -82,7 +82,7 @@ a terminal check.
 | Facade | Declared in | Implemented by | Methods |
 | --- | --- | --- | --- |
 | `juno.host.HostFiles` | `src/juno/host/host_files.zn` | `java/juno/host/HostFiles.java` | `name`, `fileExtension`, `size`, `modified`, `isDirectory`, `copy`, `move`, `copyReplace`, `moveReplace`, `describe` |
-| `juno.host.HostRuntime` | `src/juno/host/host_runtime.zn` | `java/juno/host/HostRuntime.java` | `interactive`, `sha256` |
+| `juno.host.HostRuntime` | `src/juno/host/host_runtime.zn` | `java/juno/host/HostRuntime.java` | `interactive`, `sha256`, `formatTime` |
 
 Every method is static. `HostFiles` maps `IOException` to `IoFailure`, so a file failure
 is a typed effect in Zeron, not an unchecked exception. `HostRuntime` has no fallible
@@ -95,6 +95,7 @@ facades keep that boundary named, typed, and small.
 | Caller | Facade | Methods |
 | --- | --- | --- |
 | Interpreter (`src/interpret/eval.zn`) | `HostFiles` | `name`, `fileExtension`, `size`, `modified`, `isDirectory`, `describe` |
+| Interpreter (`src/interpret/eval.zn`) | `HostRuntime` | `formatTime` |
 | Executor (`src/execute/execute.zn`) | `HostFiles` | `copy`, `move`, `describe` |
 | Catalog store (`src/catalog/store.zn`) | `HostFiles` | `name`, `moveReplace`, `describe` |
 | Command dispatch (`src/cli/dispatch.zn`) | `HostFiles` | `name` |
@@ -185,6 +186,8 @@ footprint for the script and one for each def.
   short function takes the types of its names from the step that receives it, and an
   empty list takes its item type the same way. A short function with no such place is an
   error, not a guess.
+- A `match` checks each pattern against the value's type and requires every case, or an
+  arm that fits every value. All arms have one type.
 
 ### What the check settles
 
@@ -209,8 +212,9 @@ footprint for the script and one for each def.
   a built-in that applies a function takes the effect of the value it applies.
 - Without this rule the summary would be wrong: it would show a script that deletes as
   free. A wrong badge is worse than no badge.
-- An `if` takes the effect of both branches. The declared footprint is a warning, so it
-  lists a branch that may not run.
+- An `if` takes the effect of both branches. A `match` takes the effect of its value
+  and of every arm. The declared footprint is a warning, so it lists a branch or arm
+  that may not run.
 - The kind of effect is reliable. The path is a bonus: the analyzer gives a path only
   when it can prove one, and writes `unknown` otherwise.
 

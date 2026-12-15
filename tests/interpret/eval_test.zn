@@ -107,6 +107,184 @@ public fn readsFileFactsThroughTheHostFacade(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Calls on a value
+// ---------------------------------------------------------------------------
+@Test
+public fn trimsAndChangesTheCaseOfText(): Unit performs TestFailure {
+    assertEquals("\"hi\"", callsValue("script t \"d\"\n\n\"  hi  \".trim()\n"));
+    assertEquals("\"abc\"", callsValue("script t \"d\"\n\n\"AbC\".toLowerCase()\n"));
+    assertEquals("\"ABC\"", callsValue("script t \"d\"\n\n\"AbC\".toUpperCase()\n"));
+}
+
+@Test
+public fn measuresAndTestsText(): Unit performs TestFailure {
+    assertEquals("4", callsValue("script t \"d\"\n\n\"a,b,\".length()\n"));
+    assertEquals("true", callsValue("script t \"d\"\n\n\"abc\".startsWith(\"ab\")\n"));
+    assertEquals("false", callsValue("script t \"d\"\n\n\"abc\".startsWith(\"bc\")\n"));
+    assertEquals("true", callsValue("script t \"d\"\n\n\"abc\".endsWith(\"bc\")\n"));
+    assertEquals("true", callsValue("script t \"d\"\n\n\"abc\".contains(\"b\")\n"));
+    assertEquals("false", callsValue("script t \"d\"\n\n\"abc\".contains(\"z\")\n"));
+}
+
+@Test
+public fn splitsAndReplacesText(): Unit performs TestFailure {
+    assertEquals("3", callsValue("script t \"d\"\n\n\"a,b,\".split(\",\").length()\n"));
+    assertEquals(
+        "[\"a\" \"b\" \"\"]",
+        callsValue("script t \"d\"\n\n(\"a,b,\".split(\",\"))\n")
+    );
+    assertEquals(
+        "[\"x\"]",
+        callsValue("script t \"d\"\n\n(\"x\".split(\"\"))\n")
+    );
+    assertEquals(
+        "\"a+b+c\"",
+        callsValue("script t \"d\"\n\n\"a-b-c\".replace(\"-\", \"+\")\n")
+    );
+}
+
+@Test
+public fn parsesTextAsAnIntOption(): Unit performs TestFailure {
+    assertEquals("some(42)", callsValue("script t \"d\"\n\n\"42\".toInt()\n"));
+    assertEquals("none", callsValue("script t \"d\"\n\n\" 42\".toInt()\n"));
+    assertEquals("none", callsValue("script t \"d\"\n\n\"x\".toInt()\n"));
+}
+
+@Test
+public fn turnsScalarValuesIntoText(): Unit performs TestFailure {
+    assertEquals("\"7\"", callsValue("script t \"d\"\nparam n: Int = 7\n\nn.toString()\n"));
+    assertEquals("\"1.5\"", callsValue("script t \"d\"\nparam n: Float = 1.5\n\nn.toString()\n"));
+    assertEquals("\"true\"", callsValue("script t \"d\"\nparam flag: Bool = true\n\nflag.toString()\n"));
+    assertEquals(
+        "\"1970-01-01T00:00:00Z\"",
+        callsValueWith(
+            "script t \"d\"\nparam at: Time = now()\n\nat.toString()\n",
+            "at",
+            Value.TimeValue(0L)
+        )
+    );
+}
+
+@Test
+public fn formatsADurationAsText(): Unit performs TestFailure {
+    assertEquals(
+        "\"2d 3h 4m 5s\"",
+        callsValue("script t \"d\"\n\n(2.days + 3.hours + 4.minutes + 5.seconds).toString()\n")
+    );
+    assertEquals(
+        "\"0s\"",
+        callsValueWith(
+            "script t \"d\"\nparam d: Duration = 0.seconds\n\nd.toString()\n",
+            "d",
+            Value.DurationValue(0L)
+        )
+    );
+    assertEquals(
+        "\"-1h 1m 1s\"",
+        callsValueWith(
+            "script t \"d\"\nparam d: Duration = 0.seconds\n\nd.toString()\n",
+            "d",
+            Value.DurationValue(0L - 3661L)
+        )
+    );
+}
+
+@Test
+public fn joinsAndWalksPaths(): Unit performs TestFailure {
+    let joined = callsValueWith(
+        "script t \"d\"\nparam dir: Path = \".\"\n\ndir.join(\"out.txt\").toString()\n",
+        "dir",
+        Value.PathValue("a")
+    );
+    assertStartsWith(joined, "\"a");
+    assertTrue(joined.endsWith("out.txt\""), "the join keeps the child: " + joined);
+    assertEquals(
+        "some(path(a))",
+        callsValueWith(
+            "script t \"d\"\nparam dir: Path = \".\"\n\ndir.parent()\n",
+            "dir",
+            Value.PathValue("a/b")
+        )
+    );
+    assertEquals(
+        "none",
+        callsValueWith(
+            "script t \"d\"\nparam dir: Path = \".\"\n\ndir.parent()\n",
+            "dir",
+            Value.PathValue("a")
+        )
+    );
+}
+
+@Test
+public fn countsAListThroughItsCall(): Unit performs TestFailure {
+    assertEquals("3", callsValue("script t \"d\"\n\n[1, 2, 3].length()\n"));
+    assertEquals(
+        "2",
+        callsValueWith(
+            "script t \"d\"\nparam names: List Str = []\n\nnames.length()\n",
+            "names",
+            Value.ListValue(callsList())
+        )
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Match
+// ---------------------------------------------------------------------------
+@Test
+public fn readsAnOptionAndABoolWithMatch(): Unit performs TestFailure {
+    assertEquals("43", matchValue("match \"42\".toInt() { Some(n) -> n + 1, None -> 0 }"));
+    assertEquals("0", matchValue("match \"x\".toInt() { Some(n) -> n + 1, None -> 0 }"));
+    assertEquals("1", matchValue("match \"x\".toInt() { None -> 1, Some(n) -> 2 }"));
+    assertEquals("2", matchValue("match \"7\".toInt() { Some(n) -> 2, None -> 1 }"));
+    assertEquals("\"yes\"", matchValue("match (2 > 1) { true -> \"yes\", false -> \"no\" }"));
+}
+
+@Test
+public fn readsLiteralsWithMatch(): Unit performs TestFailure {
+    assertEquals("1", matchValue("match 1 { 0 -> 0, 1 -> 1, _ -> 2 }"));
+    assertEquals("\"zero\"", matchValue("match 0 { -1 -> \"neg\", 0 -> \"zero\", _ -> \"more\" }"));
+    assertEquals("\"other\"", matchValue("match \"abc\" { \"a\" -> \"one\", other -> \"other\" }"));
+}
+
+@Test
+public fn readsAResultAndAFileKindWithMatch(): Unit performs TestFailure {
+    assertEquals(
+        "\"README.md\"",
+        matchValue("match stat(\"./README.md\") { Ok(g) -> g.name, Err(e) -> e.message }")
+    );
+    assertEquals(
+        "\"no such path: ./nope.txt\"",
+        matchValue("match stat(\"./nope.txt\") { Ok(g) -> g.name, Err(e) -> e.message }")
+    );
+    assertEquals(
+        "\"file\"",
+        matchValue("match stat(\"./README.md\") { Ok(g) -> match g.kind { File -> \"file\", Directory -> \"dir\" }, Err(e) -> \"?\" }")
+    );
+    assertEquals(
+        "\"dir\"",
+        matchValue("match stat(\".\") { Ok(g) -> match g.kind { File -> \"file\", Directory -> \"dir\" }, Err(e) -> \"?\" }")
+    );
+}
+
+/// An arm that does not run adds no entry to the plan.
+@Test
+public fn runsTheBodyOfTheChosenArmOnly(): Unit performs TestFailure {
+    let unused = runScript(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some(n) -> copy(\"./a\", \"./b\"), None -> () }\n"
+    );
+    noErrors(unused);
+    assertEquals("()", show(unused.value));
+    assertEquals(0, unused.plan.size);
+    let used = runScript(
+        "script t \"d\"\n\nmatch \"7\".toInt() { Some(n) -> copy(\"./a\", \"./b\"), None -> () }\n"
+    );
+    noErrors(used);
+    assertEquals(1, used.plan.size);
+}
+
+// ---------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------
 @Test
@@ -172,6 +350,27 @@ public fn reportsAMissingFolder(): Unit performs TestFailure {
 // ---------------------------------------------------------------------------
 fn runScript(text: String): RunOutcome performs TestFailure =
     runScriptWith(text, ArrayList<NamedValue>.empty());
+
+/// Runs a script and shows its value.
+fn callsValue(text: String): String performs TestFailure = show(runScript(text).value);
+
+/// Runs a script whose action is one match expression, and shows its value.
+fn matchValue(action: String): String performs TestFailure =
+    show(runScript("script t \"d\"\n\n" + action + "\n").value);
+
+fn callsList(): ArrayList<Value> {
+    let items = ArrayList<Value>.empty();
+    items.add(Value.StrValue("a"));
+    items.add(Value.StrValue("b"));
+    return items;
+}
+
+/// Runs a script with one supplied param value and shows its value.
+fn callsValueWith(text: String, name: String, value: Value): String performs TestFailure {
+    let overrides = ArrayList<NamedValue>.empty();
+    overrides.add(NamedValue.new(name, value));
+    return show(runScriptWith(text, overrides).value);
+}
 
 fn runScriptWith(text: String, overrides: ArrayList<NamedValue>): RunOutcome performs TestFailure {
     let outcome = checked(text);

@@ -7,7 +7,10 @@ import parse.DefDecl;
 import parse.Expr;
 import parse.FieldType;
 import parse.FieldValue;
+import parse.MatchArm;
 import parse.Node;
+import parse.Pattern;
+import parse.PatternValue;
 import parse.ParamDecl;
 import parse.Script;
 import parse.TypeRef;
@@ -565,6 +568,7 @@ fn checkExpression(
     case Expr.Lambda(params, body) -> checkLambda(params, body, node, scope, expected, errors);
     case Expr.ListValue(items) -> checkList(items, node, scope, expected, errors);
     case Expr.RecordValue(fields) -> checkRecord(fields, node, scope, errors);
+    case Expr.Match(value, arms) -> checkMatch(value, arms, node, scope, expected, errors);
 };
 
 fn checkName(
@@ -625,10 +629,34 @@ fn missingField(
     node: Node,
     errors: &ArrayList<AnalyzeError>
 ): ValueType {
+    if (hasCall(callSpec(owner, name))) {
+        addError(
+            errors,
+            show(owner)
+                + " has no field \"" + name + "\"; it has the call \"" + name + "()\"",
+            node.line,
+            node.column
+        );
+        return ValueType.UnitType();
+    }
     addError(errors, show(owner) + " has no field \"" + name + "\"", node.line, node.column);
     return ValueType.UnitType();
 }
 
+fn hasCall(spec: Option<CallSpec>): Boolean =
+    match (spec) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn hasField(kind: Option<ValueType>): Boolean =
+    match (kind) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+/// A call on a value: `text.trim()`. The target is the receiver, and the receiver is not
+/// one of the arguments.
 fn checkFieldCall(
     target: Node,
     name: String,
@@ -637,19 +665,99 @@ fn checkFieldCall(
     scope: &ArrayList<Binding>,
     errors: &ArrayList<AnalyzeError>
 ): Checked {
-    addError(
-        errors,
-        "a field is not a step, so \"" + name + "\" cannot be called",
-        node.line,
-        node.column
-    );
     let value = checkExpression(target, scope, Option<ValueType>.None(), errors);
-    return Checked.new(
-        ValueType.UnitType(),
-        CheckedTree.FieldCall(value, name, ArrayList<CheckedArg>.empty()),
-        spot(node)
+    let found = callSpec(value.kind, name);
+    if (not hasCall(found)) {
+        if (hasField(fieldType(value.kind, name))) {
+            addError(
+                errors,
+                show(value.kind) + " has no call \"" + name + "\"; \"" + name
+                    + "\" is a field, not a call",
+                node.line,
+                node.column
+            );
+        } else {
+            addError(
+                errors,
+                show(value.kind) + " has no call \"" + name + "\"",
+                node.line,
+                node.column
+            );
+        }
+        return Checked.new(
+            ValueType.UnitType(),
+            CheckedTree.FieldCall(value, name, ArrayList<CheckedArg>.empty()),
+            spot(node)
+        );
+    }
+    let spec = found.getOrElse(
+        CallSpec.new(name, ArrayList<ParamSpec>.empty(), ValueType.UnitType())
     );
+    let checked = checkValueArgs(spec, args, node, scope, errors);
+    return Checked.new(spec.result, CheckedTree.FieldCall(value, name, checked), spot(node));
 }
+
+fn checkValueArgs(
+    spec: CallSpec,
+    args: ArrayList<Arg>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): ArrayList<CheckedArg> {
+    let checked = ArrayList<CheckedArg>.empty();
+    let mut named = false;
+    for (let arg in args) {
+        if (argIsNamed(arg)) named = true;
+    }
+    if (args.size != spec.params.size) {
+        addError(
+            errors,
+            "\"" + spec.name + "\" takes " + spec.params.size.toString() + " argument(s), got "
+                + args.size.toString(),
+            node.line,
+            node.column
+        );
+    } else if (named) {
+        addError(
+            errors,
+            "\"" + spec.name + "\" takes positional arguments only",
+            node.line,
+            node.column
+        );
+    }
+    let mut index = 0;
+    while (index < args.size) {
+        let param = spec.params.at(index).getOrElse(
+            ParamSpec.new("", ValueType.UnitType(), false)
+        );
+        let arg = args.at(index).getOrElse(Arg.PositionalArg(node));
+        let value = checkExpression(argNode(arg), scope, Option.Some(param.kind), errors);
+        if (index < spec.params.size and not same(value.kind, param.kind)) {
+            addError(
+                errors,
+                "\"" + spec.name + "\" needs " + show(param.kind) + " for \"" + param.name
+                    + "\", but it receives " + show(value.kind),
+                node.line,
+                node.column
+            );
+        }
+        checked.add(CheckedArg.CheckedPositional(value));
+        index = index + 1;
+    }
+    return checked;
+}
+
+fn argIsNamed(arg: Arg): Boolean =
+    match (arg) {
+        case Arg.NamedArg(name, value) -> true;
+        case Arg.PositionalArg(value) -> false;
+    };
+
+fn argNode(arg: Arg): Node =
+    match (arg) {
+        case Arg.PositionalArg(value) -> value;
+        case Arg.NamedArg(name, value) -> value;
+    };
 
 fn checkNegate(
     operand: Node,
@@ -725,6 +833,326 @@ fn checkLet(
     inner.add(Binding.new(name, kind, Origin.Local(name), emptyCallParams()));
     let bodyValue = checkExpression(body, inner, expected, errors);
     return Checked.new(bodyValue.kind, CheckedTree.Let(name, kind, checked, bodyValue), spot(node));
+}
+
+// ---------------------------------------------------------------------------
+// Match
+// ---------------------------------------------------------------------------
+/// A match checks its value once, then every arm against the value's type. Every arm has
+/// one type, and the arms must cover every case or end with an arm that fits all.
+fn checkMatch(
+    value: Node,
+    arms: ArrayList<MatchArm>,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    expected: Option<ValueType>,
+    errors: &ArrayList<AnalyzeError>
+): Checked {
+    let tested = checkExpression(value, scope, Option<ValueType>.None(), errors);
+    let mut checkedArms = ArrayList<CheckedArm>.empty();
+    let kinds = ArrayList<ValueType>.empty();
+    for (let arm in arms) {
+        let shape = checkPattern(arm.shape, tested.kind, node, errors);
+        let inner = innerScope(scope);
+        addPatternBindings(shape, inner);
+        let mut wanted = expected;
+        if (kinds.size > 0) wanted = Option.Some(kinds.at(0).getOrElse(ValueType.UnitType()));
+        let body = checkExpression(arm.body, inner, wanted, errors);
+        if (kinds.size > 0) {
+            checkSame(
+                body.kind,
+                kinds.at(0).getOrElse(ValueType.UnitType()),
+                node.line,
+                node.column,
+                "this arm of \"match\"",
+                errors
+            );
+        } else {
+            kinds.add(body.kind);
+        }
+        checkedArms.add(CheckedArm.new(shape, body));
+    }
+    if (arms.size == 0) addError(errors, "a match needs at least one arm", node.line, node.column);
+    checkMatchCoverage(arms, tested.kind, node, errors);
+    let resultKind = kinds.at(0).getOrElse(ValueType.UnitType());
+    return Checked.new(resultKind, CheckedTree.Match(tested, checkedArms), spot(node));
+}
+
+/// One pattern, checked against the type of the value it tests.
+fn checkPattern(
+    item: Pattern,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern = match (item) {
+    case Pattern.WildPattern() -> CheckedPattern.IgnorePattern();
+    case Pattern.NamePattern(name) -> CheckedPattern.BindPattern(name, kind);
+    case Pattern.LiteralPattern(value) -> checkLiteralPattern(value, kind, node, errors);
+    case Pattern.CasePattern(name, inner) -> checkCasePattern(name, inner, kind, node, errors);
+};
+
+fn checkLiteralPattern(
+    value: PatternValue,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    let literalKind = patternValueType(value);
+    if (not same(literalKind, kind)) {
+        addError(
+            errors,
+            patternValueLabel(value) + " pattern needs " + show(literalKind) + ", but the value is "
+                + show(kind),
+            node.line,
+            node.column
+        );
+    }
+    return CheckedPattern.ValuePattern(value);
+}
+
+fn patternValueType(value: PatternValue): ValueType = match (value) {
+    case PatternValue.PatternInt(number) -> ValueType.IntType();
+    case PatternValue.PatternFloat(number) -> ValueType.FloatType();
+    case PatternValue.PatternStr(text) -> ValueType.StrType();
+    case PatternValue.PatternBool(flag) -> ValueType.BoolType();
+    case PatternValue.PatternUnit() -> ValueType.UnitType();
+};
+
+fn patternValueLabel(value: PatternValue): String = match (value) {
+    case PatternValue.PatternInt(number) -> "an Int";
+    case PatternValue.PatternFloat(number) -> "a Float";
+    case PatternValue.PatternStr(text) -> "a Str";
+    case PatternValue.PatternBool(flag) -> "a Bool";
+    case PatternValue.PatternUnit() -> "a Unit";
+};
+
+fn checkCasePattern(
+    name: String,
+    inner: Option<Pattern>,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern = match (kind) {
+    case ValueType.OptionType(item) -> optionCase(name, inner, item, kind, node, errors);
+    case ValueType.ResultType(ok, error) -> resultCase(name, inner, ok, error, kind, node, errors);
+    case ValueType.FileKindType() -> fileKindCase(name, inner, kind, node, errors);
+    case _ -> unknownCase(name, kind, node, errors);
+};
+
+fn optionCase(
+    name: String,
+    inner: Option<Pattern>,
+    item: ValueType,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    if (name == "Some") return caseWithPayload(name, inner, item, node, errors);
+    if (name == "None") return caseWithNoPayload(name, inner, node, errors);
+    return unknownCase(name, kind, node, errors);
+}
+
+fn resultCase(
+    name: String,
+    inner: Option<Pattern>,
+    ok: ValueType,
+    error: ValueType,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    if (name == "Ok") return caseWithPayload(name, inner, ok, node, errors);
+    if (name == "Err") return caseWithPayload(name, inner, error, node, errors);
+    return unknownCase(name, kind, node, errors);
+}
+
+fn fileKindCase(
+    name: String,
+    inner: Option<Pattern>,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    if (name == "File" or name == "Directory") return caseWithNoPayload(name, inner, node, errors);
+    return unknownCase(name, kind, node, errors);
+}
+
+fn unknownCase(
+    name: String,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    addError(
+        errors,
+        "\"" + name + "\" is not a case of " + show(kind),
+        node.line,
+        node.column
+    );
+    return CheckedPattern.TagPattern(name, Option<CheckedPattern>.None());
+}
+
+fn caseWithPayload(
+    name: String,
+    inner: Option<Pattern>,
+    payloadKind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    if (not hasPattern(inner)) {
+        addError(
+            errors,
+            "\"" + name + "\" takes one name, as \"" + name + "(x)\"",
+            node.line,
+            node.column
+        );
+        return CheckedPattern.TagPattern(name, Option<CheckedPattern>.None());
+    }
+    let checked = checkPattern(
+        inner.getOrElse(Pattern.WildPattern()),
+        payloadKind,
+        node,
+        errors
+    );
+    return CheckedPattern.TagPattern(name, Option.Some(checked));
+}
+
+fn caseWithNoPayload(
+    name: String,
+    inner: Option<Pattern>,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): CheckedPattern {
+    if (hasPattern(inner)) {
+        addError(errors, "\"" + name + "\" takes no value", node.line, node.column);
+    }
+    return CheckedPattern.TagPattern(name, Option<CheckedPattern>.None());
+}
+
+fn hasPattern(item: Option<Pattern>): Boolean = match (item) {
+    case Option.Some(shape) -> true;
+    case Option.None() -> false;
+};
+
+/// Adds the names a pattern binds to the scope of its arm.
+fn addPatternBindings(shape: CheckedPattern, scope: &ArrayList<Binding>): Unit {
+    match (shape) {
+        case CheckedPattern.BindPattern(name, kind) -> scope.add(
+            Binding.new(name, kind, Origin.Local(name), emptyCallParams())
+        );
+        case CheckedPattern.TagPattern(name, item) -> addInnerBindings(item, scope);
+        case _ -> ();
+    };
+}
+
+fn addInnerBindings(item: Option<CheckedPattern>, scope: &ArrayList<Binding>): Unit =
+    match (item) {
+        case Option.Some(shape) -> addPatternBindings(shape, scope);
+        case Option.None() -> ();
+    };
+
+/// Every case must be covered, or the last arm must fit every value. A pattern after one
+/// that fits every value, or a repeated case, can never run.
+fn checkMatchCoverage(
+    arms: ArrayList<MatchArm>,
+    kind: ValueType,
+    node: Node,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    let mut catchAll = false;
+    let mut seen = ArrayList<String>.empty();
+    for (let arm in arms) {
+        let tag = patternTag(arm.shape);
+        if (tag == "*") {
+            if (catchAll) {
+                addError(errors, unreachableMessage(), node.line, node.column);
+            } else {
+                catchAll = true;
+            }
+        } else if (tag.length() > 0) {
+            if (catchAll or indexOfName(seen, tag) >= 0) {
+                addError(errors, unreachableMessage(), node.line, node.column);
+            } else {
+                seen.add(tag);
+            }
+        }
+    }
+    if (catchAll) return;
+    let labels = caseLabels(kind);
+    if (labels.size == 0) {
+        addError(
+            errors,
+            "this match needs an arm that fits every value, as \"other -> ...\"",
+            node.line,
+            node.column
+        );
+        return;
+    }
+    let mut missing = ArrayList<String>.empty();
+    for (let label in labels) {
+        if (indexOfName(seen, label) < 0) missing.add(label);
+    }
+    if (missing.size > 0) {
+        addError(
+            errors,
+            "this match can miss " + namesText(missing),
+            node.line,
+            node.column
+        );
+    }
+}
+
+fn unreachableMessage(): String = "this arm of \"match\" can never run";
+
+/// The case a pattern names: `*` for an arm that fits every value, an empty text for a
+/// literal that covers one value of many, and the case name otherwise.
+fn patternTag(shape: Pattern): String = match (shape) {
+    case Pattern.WildPattern() -> "*";
+    case Pattern.NamePattern(name) -> "*";
+    case Pattern.LiteralPattern(value) -> literalTag(value);
+    case Pattern.CasePattern(name, inner) -> name;
+};
+
+fn literalTag(value: PatternValue): String = match (value) {
+    case PatternValue.PatternBool(true) -> "true";
+    case PatternValue.PatternBool(false) -> "false";
+    case PatternValue.PatternUnit() -> "()";
+    case _ -> "";
+};
+
+/// The cases of a type whose values a match can list. An empty list means the type has
+/// values too many to name, so an arm that fits every value is needed.
+fn caseLabels(kind: ValueType): ArrayList<String> = match (kind) {
+    case ValueType.OptionType(item) -> namesOf(["Some", "None"]);
+    case ValueType.ResultType(ok, error) -> namesOf(["Ok", "Err"]);
+    case ValueType.FileKindType() -> namesOf(["File", "Directory"]);
+    case ValueType.BoolType() -> namesOf(["true", "false"]);
+    case ValueType.UnitType() -> namesOf(["()"]);
+    case _ -> ArrayList<String>.empty();
+};
+
+fn namesOf(items: Array<String>): ArrayList<String> {
+    let names = ArrayList<String>.empty();
+    for (let item in items) names.add(item);
+    return names;
+}
+
+fn indexOfName(names: ArrayList<String>, name: String): Int {
+    let mut index = 0;
+    while (index < names.size) {
+        if (names.at(index).getOrElse("") == name) return index;
+        index = index + 1;
+    }
+    return 0 - 1;
+}
+
+fn namesText(names: ArrayList<String>): String {
+    let mut text = "";
+    for (let item in names) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item;
+    }
+    return text;
 }
 
 fn declaredType(

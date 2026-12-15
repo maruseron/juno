@@ -84,6 +84,12 @@ The implemented language includes:
   which passes the value on its left as the first argument.
 - Record types such as `{ total: Int, note: Str }`, record values, and field access such
   as `f.ext`.
+- Value calls such as `text.trim()`, `n.toString()`, and `dir.join("out.txt")`: pure
+  calls on a value, with the receiver on the left of the dot. The table is in
+  [language.md](language.md).
+- `match` on an `Option`, a `Result`, a `FileKind`, a `Bool`, or any value by literal,
+  with the patterns `Some(x)`, `None`, `Ok(v)`, `Err(e)`, `File`, and `Directory`. The
+  check requires every case, or an arm that fits every value.
 - The types `Int`, `Float`, `Str`, `Bool`, `Unit`, `Path`, `Time`, `Duration`, `File`,
   `List a`, `Option a`, and `Result a FsError`. A type takes its arguments by
   juxtaposition: `List File`, `List (List File)`.
@@ -105,12 +111,17 @@ A value never changes. A binding names a value, and a step makes a new value. Lo
 words: `and`, `or`, `not`, and `is`. A test compares values of one type.
 
 A `File` is a record with `path`, `name`, `ext`, `size`, `modified`, and `kind`. `size`
-is an `Int`. `modified` is a `Time`. A number has duration fields, so `days.days` is a
-`Duration` and `now() - days.days` is a `Time`.
+is an `Int`. `modified` is a `Time`. `kind` is a `FileKind`: `File` or `Directory`. A
+number has duration fields, so `days.days` is a `Duration` and `now() - days.days` is a
+`Time`.
 
 `Path` is its own type, not text. A string literal may stand where a `Path` is needed, so
 `param dir: Path = "."` works. Any other `Str` value may not, so a path cannot hide
-inside text.
+inside text. To make a new path, call `join`: `dir.join("out.txt")` is a `Path`.
+
+Text changes with calls: `" a ".trim()` is `"a"`, and `"a,b".split(",").length()` is
+`2`. Text and numbers meet through calls: `"42".toInt()` gives an `Option Int`, and
+`n.toString()` turns a number into `Str`. Every value call is pure and adds no effect.
 
 ### Steps and pipes
 
@@ -148,6 +159,17 @@ the same `isLog` helper, this def returns the names of the log files:
 ```text
 def names(items: List File) -> List Str =
   let logs = filter(items, isLog) in map(logs, \f -> f.name)
+```
+
+`match` reads a value that may be missing or may fail. `read(f)` gives a `Result`, so one
+arm handles the text and one arm handles the error:
+
+```text
+def firstLine(f: File) -> Str =
+  match read(f) {
+    Ok(text) -> text.trim(),
+    Err(e) -> "unreadable: " + e.message
+  }
 ```
 
 ### Effects

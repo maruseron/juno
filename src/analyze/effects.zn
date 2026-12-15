@@ -127,7 +127,10 @@ public fn footprintOf(node: Checked, table: ArrayList<DefFootprint>): Footprint 
         case CheckedTree.Name(origin) -> emptyFootprint();
         case CheckedTree.Call(callee, args) -> callFootprint(callee, args, table);
         case CheckedTree.FieldRead(target, name) -> footprintOf(target, table);
-        case CheckedTree.FieldCall(target, name, args) -> unknownFootprint();
+        case CheckedTree.FieldCall(target, name, args) -> mergeFootprints(
+            footprintOf(target, table),
+            argumentsFootprint(args, table)
+        );
         case CheckedTree.Binary(op, left, right) ->
             mergeFootprints(footprintOf(left, table), footprintOf(right, table));
         case CheckedTree.Negate(operand) -> footprintOf(operand, table);
@@ -141,7 +144,19 @@ public fn footprintOf(node: Checked, table: ArrayList<DefFootprint>): Footprint 
         case CheckedTree.Lambda(params, body) -> footprintOf(body, table);
         case CheckedTree.ListValue(items) -> itemsFootprint(items, table);
         case CheckedTree.RecordValue(fields) -> fieldsFootprint(fields, table);
+        case CheckedTree.Match(value, arms) -> mergeFootprints(
+            footprintOf(value, table),
+            armsFootprint(arms, table)
+        );
     };
+
+/// A match carries the effect of every arm, because the analyzer cannot know which arm
+/// runs.
+fn armsFootprint(arms: ArrayList<CheckedArm>, table: ArrayList<DefFootprint>): Footprint {
+    let mut summary = emptyFootprint();
+    for (let arm in arms) summary = mergeFootprints(summary, footprintOf(arm.body, table));
+    return summary;
+}
 
 fn itemsFootprint(items: ArrayList<Checked>, table: ArrayList<DefFootprint>): Footprint {
     let mut summary = emptyFootprint();

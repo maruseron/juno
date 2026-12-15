@@ -163,6 +163,102 @@ public fn rejectsAMissingColon(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Arguments inside parentheses
+// ---------------------------------------------------------------------------
+/// Inside parentheses the comma ends the argument, so an argument is any expression.
+@Test
+public fn readsABinaryExpressionAsAnArgument(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n\ntext.startsWith(\"a\" + \"b\")\n");
+    assertFalse(hasError(outcome), "an argument inside parentheses may be an expression");
+    assertEquals(
+        "(field-call text startsWith (+ \"a\" \"b\"))",
+        render(scriptOf(outcome).action)
+    );
+}
+
+@Test
+public fn readsAUnaryMinusAndANegationAsArguments(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n\nf(-1, not flag, x = a and b)\n");
+    assertFalse(hasError(outcome), "a unary minus and a negation may be arguments");
+    assertEquals(
+        "(call f (negate 1) (not flag) x=(and a b))",
+        render(scriptOf(outcome).action)
+    );
+}
+
+@Test
+public fn keepsALambdaInAnArgumentList(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n\nmap(items, \\f -> f.name + \"!\")\n");
+    assertFalse(hasError(outcome), "a lambda may sit next to an expression argument");
+    assertEquals(
+        "(call map items (lambda (f) (+ (field f name) \"!\")))",
+        render(scriptOf(outcome).action)
+    );
+}
+
+/// A juxtaposed argument stays one value: the operator after it belongs to the call.
+@Test
+public fn keepsAJuxtaposedArgumentAtomic(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n\nf a + b\n");
+    assertFalse(hasError(outcome), "a binary expression may follow a call");
+    assertEquals("(+ (call f a) b)", render(scriptOf(outcome).action));
+}
+
+// ---------------------------------------------------------------------------
+// Match
+// ---------------------------------------------------------------------------
+@Test
+public fn parsesAMatchWithTwoArms(): Unit performs TestFailure {
+    let outcome = parsed(
+        "script t \"d\"\n\nmatch read(f) { Ok(text) -> text.trim(), Err(e) -> e.message }\n"
+    );
+    assertFalse(hasError(outcome), "a match must parse");
+    assertEquals(
+        "(match (call read f) Ok(text) -> (field-call text trim) | Err(e) -> (field e message))",
+        render(scriptOf(outcome).action)
+    );
+    let comma = parsed("script t \"d\"\n\nmatch flag { true -> 1, false -> 0, }\n");
+    assertFalse(hasError(comma), "a trailing comma must parse");
+    assertEquals("(match flag true -> 1 | false -> 0)", render(scriptOf(comma).action));
+}
+
+/// A comma ends each arm, and a new line before `}` does not end the match.
+@Test
+public fn parsesAMultiLineMatch(): Unit performs TestFailure {
+    let outcome = parsed(
+        "script t \"d\"\n" +
+        "\n" +
+        "match stat(f) {\n" +
+        "  Ok(g) -> g.name,\n" +
+        "  Err(e) -> e.message\n" +
+        "}\n"
+    );
+    assertFalse(hasError(outcome), "a multi-line match must parse");
+    assertEquals(
+        "(match (call stat f) Ok(g) -> (field g name) | Err(e) -> (field e message))",
+        render(scriptOf(outcome).action)
+    );
+}
+
+@Test
+public fn parsesEveryKindOfPattern(): Unit performs TestFailure {
+    let outcome = parsed(
+        "script t \"d\"\n" +
+        "\n" +
+        "match s { \"\" -> 1, 3 -> 2, -5 -> 3, true -> 4, false -> 5, () -> 6, _ -> 7 }\n"
+    );
+    assertFalse(hasError(outcome), "every pattern must parse");
+    assertEquals(
+        "(match s \"\" -> 1 | 3 -> 2 | -5 -> 3 | true -> 4 | false -> 5 | () -> 6 | _ -> 7)",
+        render(scriptOf(outcome).action)
+    );
+    assertTrue(
+        hasError(parsed("script t \"d\"\n\nmatch read(f) { Ok(1) -> 0, Err(e) -> 1 }\n")),
+        "a case value must be a name or _"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -292,6 +388,36 @@ fn render(node: Node): String = match (node.expr) {
     case Expr.Lambda(params, body) -> "(lambda (" + namesText(params) + ") " + render(body) + ")";
     case Expr.ListValue(items) -> "[" + nodesText(items) + "]";
     case Expr.RecordValue(fields) -> "{" + fieldValuesText(fields) + "}";
+    case Expr.Match(value, arms) -> "(match " + render(value) + " " + armsText(arms) + ")";
+};
+
+fn armsText(arms: ArrayList<MatchArm>): String {
+    let mut text = "";
+    for (let item in arms) {
+        if (text.length() > 0) text = text + " | ";
+        text = text + patternText(item.shape) + " -> " + render(item.body);
+    }
+    return text;
+}
+
+fn patternText(shape: Pattern): String = match (shape) {
+    case Pattern.WildPattern() -> "_";
+    case Pattern.NamePattern(name) -> name;
+    case Pattern.LiteralPattern(value) -> patternValueText(value);
+    case Pattern.CasePattern(name, item) -> caseText(name, item);
+};
+
+fn patternValueText(value: PatternValue): String = match (value) {
+    case PatternValue.PatternInt(number) -> number.toString();
+    case PatternValue.PatternFloat(number) -> number.toString();
+    case PatternValue.PatternStr(text) -> "\"" + text + "\"";
+    case PatternValue.PatternBool(flag) -> if (flag) then "true" else "false";
+    case PatternValue.PatternUnit() -> "()";
+};
+
+fn caseText(name: String, item: Option<Pattern>): String = match (item) {
+    case Option.Some(shape) -> name + "(" + patternText(shape) + ")";
+    case Option.None() -> name;
 };
 
 fn declaredText(declared: Option<TypeRef>): String = match (declared) {

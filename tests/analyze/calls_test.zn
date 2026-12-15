@@ -1,0 +1,167 @@
+package analyze;
+
+import zeron.collections.ArrayList;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertContains;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+import parse.DefDecl;
+import parse.Expr;
+import parse.Node;
+import parse.ParamDecl;
+import parse.Script;
+import parse.parse;
+import scan.scan;
+
+// ---------------------------------------------------------------------------
+// Calls on a value
+// ---------------------------------------------------------------------------
+@Test
+public fn typesACallOnText(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\" a,b \".trim().toUpperCase().length()\n");
+    assertFalse(callsFailed(outcome), callsProblem(outcome));
+    assertEquals("Int", show(callsScript(outcome).kind));
+}
+
+/// The result of one call is the receiver of the next.
+@Test
+public fn chainsACallOverItsResult(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"a,b\".split(\",\").length()\n");
+    assertFalse(callsFailed(outcome), callsProblem(outcome));
+    assertEquals("Int", show(callsScript(outcome).kind));
+}
+
+@Test
+public fn typesTextFromEveryKindOfValue(): Unit performs TestFailure {
+    assertActionKind("script t \"d\"\nparam n: Int = 3\n\nn.toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam n: Float = 1.5\n\nn.toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam flag: Bool = true\n\nflag.toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam t: Time = now()\n\nt.toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam d: Duration = 2.days\n\nd.toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam dir: Path = \".\"\n\ndir.toString()\n", "Str");
+}
+
+@Test
+public fn typesACallThatGivesAnOption(): Unit performs TestFailure {
+    assertActionKind("script t \"d\"\n\n\"12\".toInt()\n", "Option Int");
+    assertActionKind("script t \"d\"\nparam dir: Path = \".\"\n\ndir.parent()\n", "Option Path");
+}
+
+@Test
+public fn typesPathCallsAndListLength(): Unit performs TestFailure {
+    assertActionKind("script t \"d\"\nparam dir: Path = \".\"\n\ndir.join(\"a.txt\")\n", "Path");
+    assertActionKind("script t \"d\"\nparam dir: Path = \".\"\n\ndir.join(\"a.txt\").toString()\n", "Str");
+    assertActionKind("script t \"d\"\nparam dir: Path = \".\"\n\nfiles(dir).length()\n", "Int");
+    assertActionKind("script t \"d\"\n\n[1, 2, 3].length()\n", "Int");
+}
+
+/// A call only reads or makes a value, so it adds no effect.
+@Test
+public fn callsHaveNoEffect(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"a,b\".split(\",\").length()\n");
+    assertEquals("none", footprintText(callsScript(outcome).footprint));
+}
+
+@Test
+public fn rejectsAnUnknownCall(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"x\".frobnicate()\n");
+    assertTrue(callsFailed(outcome), "an unknown call must be rejected");
+    assertContains(callsProblem(outcome), "Str has no call \"frobnicate\"");
+}
+
+@Test
+public fn rejectsTheWrongArgumentCount(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"x\".startsWith()\n");
+    assertTrue(callsFailed(outcome), "a missing argument must be rejected");
+    assertContains(callsProblem(outcome), "\"startsWith\" takes 1 argument(s), got 0");
+}
+
+@Test
+public fn rejectsTheWrongArgumentType(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"x\".startsWith(1)\n");
+    assertTrue(callsFailed(outcome), "a bad argument type must be rejected");
+    assertContains(callsProblem(outcome), "\"startsWith\" needs Str for \"text\", but it receives Int");
+}
+
+@Test
+public fn rejectsANamedArgumentInACall(): Unit performs TestFailure {
+    let outcome = callsChecked("script t \"d\"\n\n\"x\".startsWith(text = \"y\")\n");
+    assertTrue(callsFailed(outcome), "a named argument must be rejected");
+    assertContains(callsProblem(outcome), "\"startsWith\" takes positional arguments only");
+}
+
+@Test
+public fn rejectsAFieldWrittenAsACall(): Unit performs TestFailure {
+    let outcome = callsChecked(
+        "script t \"d\"\nparam dir: Path = \".\"\n\ndef g(f: File) -> Int = f.size()\n\nfiles(dir)\n"
+    );
+    assertTrue(callsFailed(outcome), "a field call must be rejected");
+    assertContains(callsProblem(outcome), "File has no call \"size\"; \"size\" is a field, not a call");
+}
+
+@Test
+public fn hintsTheCallForACallWrittenAsAField(): Unit performs TestFailure {
+    let outcome = callsChecked(
+        "script t \"d\"\nparam s: Str = \"x\"\n\ndef g(text: Str) -> Int = text.length\n\ng(s)\n"
+    );
+    assertTrue(callsFailed(outcome), "a call without arguments must be rejected as a field");
+    assertContains(callsProblem(outcome), "Str has no field \"length\"; it has the call \"length()\"");
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+fn assertActionKind(source: String, expected: String): Unit performs TestFailure {
+    let outcome = callsChecked(source);
+    assertFalse(callsFailed(outcome), callsProblem(outcome));
+    assertEquals(expected, show(callsScript(outcome).kind));
+}
+
+fn callsChecked(source: String): AnalyzeOutcome = analyze(callsParsed(source));
+
+fn callsParsed(source: String): Script =
+    match (parse(scan(source).tokens).script) {
+        case Option.Some(script) -> script;
+        case Option.None() -> callsEmpty();
+    };
+
+fn callsEmpty(): Script {
+    let params = ArrayList<ParamDecl>.empty();
+    let defs = ArrayList<DefDecl>.empty();
+    return Script.new("", "", params, defs, Node.new(Expr.UnitValue(), 0, 0));
+}
+
+fn callsFailed(outcome: AnalyzeOutcome): Boolean =
+    match (outcome.error) {
+        case Option.Some(problem) -> true;
+        case Option.None() -> false;
+    };
+
+fn callsProblem(outcome: AnalyzeOutcome): String =
+    match (outcome.error) {
+        case Option.Some(problem) -> problem.message;
+        case Option.None() -> "no problem";
+    };
+
+fn callsScript(outcome: AnalyzeOutcome): CheckedScript =
+    match (outcome.script) {
+        case Option.Some(script) -> script;
+        case Option.None() -> callsEmptyScript();
+    };
+
+fn callsEmptyScript(): CheckedScript {
+    let params = ArrayList<CheckedParam>.empty();
+    let defs = ArrayList<CheckedDef>.empty();
+    return CheckedScript.new(
+        "",
+        "",
+        params,
+        defs,
+        ValueType.UnitType(),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(0, 0)),
+        emptyFootprint()
+    );
+}

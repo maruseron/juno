@@ -3,6 +3,7 @@ package analyze;
 import zeron.collections.ArrayList;
 import zeron.test.Test;
 import zeron.test.TestFailure;
+import zeron.test.assertContains;
 import zeron.test.assertEquals;
 import zeron.test.assertFalse;
 import zeron.test.assertTrue;
@@ -11,6 +12,7 @@ import parse.DefDecl;
 import parse.Expr;
 import parse.Node;
 import parse.ParamDecl;
+import parse.PatternValue;
 import parse.Script;
 import scan.scan;
 import parse.parse;
@@ -208,10 +210,130 @@ public fn readsADefThatCallsItself(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Match
+// ---------------------------------------------------------------------------
+@Test
+public fn checksAMatchOnAnOption(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\n\nmatch \"42\".toInt() { Some(n) -> n + 1, None -> 0 }\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("Int", show(scriptOf(outcome).kind));
+    assertEquals(
+        "(match (field-call \"42\" toInt) Some(n) -> (+ n@local 1) | None -> 0)",
+        renderChecked(scriptOf(outcome).action)
+    );
+}
+
+@Test
+public fn checksAMatchOnAResultAndAFileKind(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\n" +
+        "\n" +
+        "param dir: Path = \".\"\n" +
+        "\n" +
+        "def note(f: File) -> Str =\n" +
+        "  match read(f) { Ok(text) -> text.trim(), Err(e) -> e.message }\n" +
+        "\n" +
+        "def label(f: File) -> Str = match f.kind { File -> \"file\", Directory -> \"dir\" }\n" +
+        "\n" +
+        "dir |> files |> map note\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("File -> Str", show(defKind(scriptOf(outcome), "note")));
+    assertEquals("File -> Str", show(defKind(scriptOf(outcome), "label")));
+    assertEquals("List Str", show(scriptOf(outcome).kind));
+}
+
+@Test
+public fn checksAMatchOnABoolAndOnText(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\nparam flag: Bool = true\nparam text: Str = \"a\"\n\n" +
+        "(match flag { true -> 1, false -> 0 }) + (match text { \"a\" -> 1, \"b\" -> 2, other -> 3 })\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("Int", show(scriptOf(outcome).kind));
+}
+
+@Test
+public fn rejectsAMatchThatMissesACase(): Unit performs TestFailure {
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some(n) -> n }\n",
+        "this match can miss None"
+    );
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"abc\" { \"a\" -> 1 }\n",
+        "this match needs an arm that fits every value"
+    );
+}
+
+@Test
+public fn rejectsACaseThatDoesNotFitTheValue(): Unit performs TestFailure {
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some(n) -> 1, None -> 0, Yes -> 2 }\n",
+        "\"Yes\" is not a case of Option Int"
+    );
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some -> 1, None -> 0 }\n",
+        "\"Some\" takes one name, as \"Some(x)\""
+    );
+    rejectsMatch(
+        "script t \"d\"\nparam dir: Path = \".\"\n" +
+        "\n" +
+        "def label(f: File) -> Str = match f.kind { File(x) -> \"a\", Directory -> \"b\" }\n" +
+        "\n" +
+        "files(dir)\n",
+        "\"File\" takes no value"
+    );
+}
+
+@Test
+public fn rejectsAPatternAndAnArmOfTheWrongKind(): Unit performs TestFailure {
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"abc\" { 1 -> 0, other -> 1 }\n",
+        "an Int pattern needs Int, but the value is Str"
+    );
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some(n) -> n + 1, None -> \"none\" }\n",
+        "this arm of \"match\" has type Str, but Int is needed"
+    );
+}
+
+@Test
+public fn rejectsAnArmThatCanNeverRun(): Unit performs TestFailure {
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { other -> 1, Some(n) -> 2, None -> 3 }\n",
+        "this arm of \"match\" can never run"
+    );
+    rejectsMatch(
+        "script t \"d\"\n\nmatch \"x\".toInt() { Some(n) -> n, Some(m) -> m, None -> 0 }\n",
+        "this arm of \"match\" can never run"
+    );
+}
+
+/// A match carries the effect of every arm, because the analyzer cannot know which arm
+/// runs.
+@Test
+public fn reportsTheEffectOfEveryArm(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\n\nmatch true { true -> copy(\"./a\", \"./b\"), false -> move(\"./a\", \"./c\") }\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    let text = footprintText(scriptOf(outcome).footprint);
+    assertTrue(text.indexOf("read write move") >= 0, "the match keeps both arms: " + text);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 fn checked(text: String): AnalyzeOutcome = analyze(parsed(text));
+
+fn rejectsMatch(source: String, expected: String): Unit performs TestFailure {
+    let outcome = checked(source);
+    assertTrue(failed(outcome), "this match must be rejected: " + source);
+    assertContains(problem(outcome), expected);
+}
 
 fn parsed(text: String): Script = match (parse(scan(text).tokens).script) {
     case Option.Some(script) -> script;
@@ -323,6 +445,37 @@ fn renderChecked(value: Checked): String = match (value.tree) {
         "(lambda (" + localsText(params) + ") " + renderChecked(body) + ")";
     case CheckedTree.ListValue(items) -> "[" + nodesText(items) + "]";
     case CheckedTree.RecordValue(fields) -> "{" + fieldsText(fields) + "}";
+    case CheckedTree.Match(value, arms) ->
+        "(match " + renderChecked(value) + " " + checkedArmsText(arms) + ")";
+};
+
+fn checkedArmsText(arms: ArrayList<CheckedArm>): String {
+    let mut text = "";
+    for (let item in arms) {
+        if (text.length() > 0) text = text + " | ";
+        text = text + checkedPatternText(item.shape) + " -> " + renderChecked(item.body);
+    }
+    return text;
+}
+
+fn checkedPatternText(shape: CheckedPattern): String = match (shape) {
+    case CheckedPattern.IgnorePattern() -> "_";
+    case CheckedPattern.BindPattern(name, kind) -> name;
+    case CheckedPattern.TagPattern(name, item) -> checkedCaseText(name, item);
+    case CheckedPattern.ValuePattern(value) -> checkedValueText(value);
+};
+
+fn checkedCaseText(name: String, item: Option<CheckedPattern>): String = match (item) {
+    case Option.Some(shape) -> name + "(" + checkedPatternText(shape) + ")";
+    case Option.None() -> name;
+};
+
+fn checkedValueText(value: PatternValue): String = match (value) {
+    case PatternValue.PatternInt(number) -> number.toString();
+    case PatternValue.PatternFloat(number) -> number.toString();
+    case PatternValue.PatternStr(text) -> "\"" + text + "\"";
+    case PatternValue.PatternBool(flag) -> if (flag) then "true" else "false";
+    case PatternValue.PatternUnit() -> "()";
 };
 
 fn originText(origin: Origin): String = match (origin) {

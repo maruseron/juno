@@ -20,9 +20,10 @@
      "|>", "=", ",", "->", or one of the open brackets "( [ { <". The scanner drops that
      NEWLINE, so an expression can continue on the next indented line. The example
      function body depends on this rule.
-   - A NEWLINE also does not end a line when the next token after it is "in", "then", or
-     "else". So a "let" and a conditional can span lines. The scanner needs one token of
-     lookahead to apply this rule.
+   - A NEWLINE also does not end a line when the next token after it is "in", "then",
+     "else", ")", "]", or "}". So a "let", a conditional, and a call can span lines, and
+     a closing bracket can sit on its own line. The scanner needs one token of lookahead
+     to apply this rule.
    - A blank line is one or more NEWLINE tokens.
    - "--" starts a comment that runs to the end of the line. Comments and newlines inside
      comments are not tokens.
@@ -31,7 +32,8 @@
    - IDENTIFIER is a letter, then zero or more letters, digits, or "_".
    - INT is decimal digits; "_" may separate digits. FLOAT is INT, "." and INT.
    - STRING is double-quoted text. Escapes: \" \\ \n \r \t, and \u{...} hexadecimal.
-   - true and false are hard keywords, not identifiers.
+   - true, false, and match are hard keywords, not identifiers.
+   - "_" is the wildcard token. It stands alone, so a name cannot start with "_".
 
    Effects: this grammar has no effect annotation. The analyzer infers an effect summary
    from the steps a script uses and stores it with the typed tree. A script that reads a
@@ -88,7 +90,8 @@ action = expression ;
     11. atom
    A parenthesized expression groups over all of the above. "if", "let", and a record
    value are atoms, so they can be an argument or a stage. Their parts are full
-   expressions, so "else" runs to the end of the expression. *)
+   expressions, so "else" runs to the end of the expression.
+   A pipe is not an expression inside an argument list: write "f((a |> g))". *)
 
 expression = pipeExpression ;
 
@@ -124,24 +127,29 @@ multiplicative = unary, { ( "*" | "/" | "%" ), unary } ;
 unary = [ "-" ], application ;
 
 (* Juxtaposition: a name, then zero or more arguments, each an atom with its postfixes.
-   An argument is never a binary expression or a unary minus, so "a - b" stays a
-   subtraction and never becomes an application.
+   A juxtaposed argument is never a binary expression or a unary minus, so "a - b" stays
+   a subtraction and never becomes an application, and "f a + b" is "(f a) + b".
    The parser needs one token of lookahead to choose between namedArgument and argument. *)
 
 application = postfixExpression, { argument } ;
 
 argument = namedArgument | postfixExpression ;
 
-(* A named argument value stops before "|>" and before another named argument. *)
-
-namedArgument = IDENTIFIER, "=", logicalOrExpression ;
+(* Inside parentheses the comma or the closing parenthesis ends the argument, so an
+   argument there is any expression: "f(a + b)", "f(-1)", "f(x = a and b)". *)
 
 postfixExpression = atom, { postfix } ;
 
 postfix = ".", IDENTIFIER, [ "(", [ argumentList ], ")" ]
         | "(", [ argumentList ], ")" ;
 
-argumentList = argument, { ",", argument } ;
+argumentList = parenArgument, { ",", parenArgument } ;
+
+parenArgument = namedArgument | logicalOrExpression ;
+
+(* A named argument value stops before "|>" and before another named argument. *)
+
+namedArgument = IDENTIFIER, "=", logicalOrExpression ;
 
 (* A name is one IDENTIFIER here. A dot and its field belong to `postfix`, so `f.ext` and
    `f.ext(x)` are a field read and a call. A dotted name as a type is `qualifiedName`. *)
@@ -152,6 +160,7 @@ atom = literal
      | recordLiteral
      | ifExpression
      | letExpression
+     | matchExpression
      | "(", expression, ")"
      | IDENTIFIER ;
 
@@ -174,6 +183,28 @@ ifExpression = "if", expression, "then", expression, "else", expression ;
 (* A local binding. "let" and "in" are keywords inside an expression only. *)
 
 letExpression = "let", IDENTIFIER, [ ":", type ], "=", expression, "in", expression ;
+
+(* A match tests one value against patterns in order. The first pattern that fits runs
+   its body, and no other arm runs. The value is one value with its postfixes, so "{"
+   starts the arms; write "match (a + b) { ... }" for a larger expression. A comma ends
+   each arm, so an arm body stops at "," or "}", and the last arm may end with a comma. *)
+
+matchExpression = "match", postfixExpression, "{",
+                  [ matchArm, { ",", matchArm }, [ "," ] ], "}" ;
+
+matchArm = pattern, "->", expression ;
+
+(* A pattern. "_" fits every value and binds nothing. A lowercase name binds the whole
+   value. A capital name is a case: a bare one as "None", or one value in parentheses
+   as "Some(x)". A case value is a lowercase name or "_". A literal matches one value;
+   an INT literal may have a minus sign. *)
+
+pattern = "_"
+        | IDENTIFIER, [ "(", [ caseValue ], ")" ]
+        | [ "-" ], INT
+        | literal ;
+
+caseValue = "_" | IDENTIFIER ;
 
 listLiteral = "[", [ expression, { ",", expression } ], "]" ;
 

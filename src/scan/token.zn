@@ -20,6 +20,7 @@ public type TokenKind =
     | KwElse
     | KwLet
     | KwIn
+    | KwMatch
     | LeftParen
     | RightParen
     | LeftBracket
@@ -44,6 +45,7 @@ public type TokenKind =
     | Greater
     | GreaterEqual
     | Backslash
+    | Underscore
     | Newline
     | Eof;
 
@@ -101,4 +103,6 @@ public fn codeOf(kind: TokenKind): Int = match (kind) {
     case TokenKind.Backslash() -> 42;
     case TokenKind.Newline() -> 43;
     case TokenKind.Eof() -> 44;
+    case TokenKind.KwMatch() -> 45;
+    case TokenKind.Underscore() -> 46;
 };

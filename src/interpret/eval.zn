@@ -2,7 +2,9 @@ package interpret;
 
 import analyze.Checked;
 import analyze.CheckedArg;
+import analyze.CheckedArm;
 import analyze.CheckedDef;
+import analyze.CheckedPattern;
 import analyze.CheckedField;
 import analyze.CheckedLocal;
 import analyze.CheckedParam;
@@ -16,8 +18,10 @@ import analyze.emptyFootprint;
 import java.lang.System;
 
 import juno.host.HostFiles;
+import juno.host.HostRuntime;
 
 import parse.BinaryOp;
+import parse.PatternValue;
 
 import zeron.collections.ArrayList;
 import zeron.fs.Path as DiskPath;
@@ -182,10 +186,16 @@ fn evaluate(
             plan,
             errors
         );
-        case CheckedTree.FieldCall(target, name, args) -> fail(
-            errors,
-            "a field is not a step",
-            node
+        case CheckedTree.FieldCall(target, name, args) -> callOnValue(
+            target,
+            name,
+            args,
+            node,
+            env,
+            program,
+            counters,
+            plan,
+            errors
         );
         case CheckedTree.Binary(op, left, right) -> binary(
             op,
@@ -248,6 +258,16 @@ fn evaluate(
         );
         case CheckedTree.RecordValue(fields) -> recordLiteral(
             fields,
+            env,
+            program,
+            counters,
+            plan,
+            errors
+        );
+        case CheckedTree.Match(value, arms) -> chooseArm(
+            value,
+            arms,
+            node,
             env,
             program,
             counters,
@@ -324,6 +344,128 @@ fn bindLocal(
     return evaluate(body, inner, program, counters, plan, errors);
 }
 
+// ---------------------------------------------------------------------------
+// Match
+// ---------------------------------------------------------------------------
+/// Evaluates the value once, then the first arm whose pattern fits. Only that arm runs.
+fn chooseArm(
+    value: Checked,
+    arms: ArrayList<CheckedArm>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let tested = evaluate(value, env, program, counters, plan, errors);
+    for (let arm in arms) {
+        let bindings = ArrayList<NamedValue>.empty();
+        if (fitPattern(arm.shape, tested, bindings)) {
+            let inner = copyEnv(env);
+            for (let item in bindings) inner.add(item);
+            return evaluate(arm.body, inner, program, counters, plan, errors);
+        }
+    }
+    return fail(errors, "no arm of this match fits the value", node);
+}
+
+/// Whether a pattern fits a value. A name the pattern binds goes into `out`.
+fn fitPattern(shape: CheckedPattern, value: Value, out: &ArrayList<NamedValue>): Boolean =
+    match (shape) {
+        case CheckedPattern.IgnorePattern() -> true;
+        case CheckedPattern.BindPattern(name, kind) -> bindName(name, value, out);
+        case CheckedPattern.ValuePattern(literal) -> literalFits(literal, value);
+        case CheckedPattern.TagPattern(name, item) -> tagFits(name, item, value, out);
+    };
+
+fn bindName(name: String, value: Value, out: &ArrayList<NamedValue>): Boolean {
+    out.add(NamedValue.new(name, value));
+    return true;
+}
+
+fn tagFits(
+    name: String,
+    item: Option<CheckedPattern>,
+    value: Value,
+    out: &ArrayList<NamedValue>
+): Boolean {
+    if (name == "None") return isNoneValue(value);
+    if (name == "File") return isFileKind(value, "file");
+    if (name == "Directory") return isFileKind(value, "dir");
+    if (name == "Some") {
+        return match (value) {
+            case Value.SomeValue(inner) -> payloadFits(item, inner, out);
+            case _ -> false;
+        };
+    }
+    if (name == "Ok") {
+        return match (value) {
+            case Value.OkValue(inner) -> payloadFits(item, inner, out);
+            case _ -> false;
+        };
+    }
+    if (name == "Err") {
+        return match (value) {
+            case Value.ErrValue(message) -> payloadFits(item, Value.FsErrorValue(message), out);
+            case _ -> false;
+        };
+    }
+    return false;
+}
+
+fn payloadFits(
+    item: Option<CheckedPattern>,
+    payload: Value,
+    out: &ArrayList<NamedValue>
+): Boolean = match (item) {
+    case Option.Some(shape) -> fitPattern(shape, payload, out);
+    case Option.None() -> false;
+};
+
+fn isNoneValue(value: Value): Boolean = match (value) {
+    case Value.NoneValue() -> true;
+    case _ -> false;
+};
+
+fn isFileKind(value: Value, wanted: String): Boolean = match (value) {
+    case Value.FileKindValue(kind) -> kind == wanted;
+    case _ -> false;
+};
+
+fn literalFits(literal: PatternValue, value: Value): Boolean = match (literal) {
+    case PatternValue.PatternInt(number) -> intFits(number, value);
+    case PatternValue.PatternFloat(number) -> floatFits(number, value);
+    case PatternValue.PatternStr(text) -> strFits(text, value);
+    case PatternValue.PatternBool(flag) -> boolFits(flag, value);
+    case PatternValue.PatternUnit() -> unitFits(value);
+};
+
+fn intFits(wanted: Int, value: Value): Boolean = match (value) {
+    case Value.IntValue(found) -> found == wanted;
+    case _ -> false;
+};
+
+fn floatFits(wanted: Float, value: Value): Boolean = match (value) {
+    case Value.FloatValue(found) -> found == wanted;
+    case _ -> false;
+};
+
+fn strFits(wanted: String, value: Value): Boolean = match (value) {
+    case Value.StrValue(found) -> found == wanted;
+    case _ -> false;
+};
+
+fn boolFits(wanted: Boolean, value: Value): Boolean = match (value) {
+    case Value.BoolValue(found) -> found == wanted;
+    case _ -> false;
+};
+
+fn unitFits(value: Value): Boolean = match (value) {
+    case Value.UnitValue() -> true;
+    case _ -> false;
+};
+
 fn shortFunction(
     params: ArrayList<CheckedLocal>,
     body: Checked,
@@ -384,6 +526,7 @@ fn fieldOf(value: Value, name: String, node: Checked, errors: &ArrayList<RunErro
     match (value) {
         case Value.FileValue(file) -> fileField(file, name, node, errors);
         case Value.RecordValue(fields) -> recordField(fields, name, node, errors);
+        case Value.FsErrorValue(message) -> fsErrorField(message, name, node, errors);
         case Value.IntValue(number) -> countField(number, name, node, errors);
         case Value.DurationValue(seconds) -> spanField(seconds, name, node, errors);
         case _ -> fail(errors, "this value has no field \"" + name + "\"", node);
@@ -401,6 +544,17 @@ fn recordField(
     return fail(errors, "this record has no field \"" + name + "\"", node);
 }
 
+/// A file error carries its message.
+fn fsErrorField(
+    message: String,
+    name: String,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    if (name == "message") return Value.StrValue(message);
+    return fail(errors, "a file error has no field \"" + name + "\"", node);
+}
+
 fn fileField(
     file: FileData,
     name: String,
@@ -412,7 +566,7 @@ fn fileField(
     if (name == "ext") return Value.StrValue(file.ext);
     if (name == "size") return Value.IntValue(file.size);
     if (name == "modified") return Value.TimeValue(file.modified);
-    if (name == "kind") return Value.StrValue(file.kind);
+    if (name == "kind") return Value.FileKindValue(file.kind);
     return fail(errors, "a file has no field \"" + name + "\"", node);
 }
 
@@ -430,6 +584,152 @@ fn spanField(seconds: Long, name: String, node: Checked, errors: &ArrayList<RunE
     if (name == "minutes") return Value.IntValue((seconds / 60L).toInt().getOrElse(0));
     if (name == "seconds") return Value.IntValue(seconds.toInt().getOrElse(0));
     return fail(errors, "a duration has no field \"" + name + "\"", node);
+}
+
+// ---------------------------------------------------------------------------
+// Calls on a value
+// ---------------------------------------------------------------------------
+/// Evaluates a call on a value: the receiver, then its arguments, then the call.
+fn callOnValue(
+    target: Checked,
+    name: String,
+    args: ArrayList<CheckedArg>,
+    node: Checked,
+    env: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure {
+    let receiver = evaluate(target, env, program, counters, plan, errors);
+    let mut values = ArrayList<Value>.empty();
+    for (let item in args) {
+        values.add(evaluate(argumentValue(item), env, program, counters, plan, errors));
+    }
+    return callOn(receiver, name, values, node, errors);
+}
+
+fn callOn(
+    receiver: Value,
+    name: String,
+    values: ArrayList<Value>,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value = match (receiver) {
+    case Value.StrValue(text) -> textCallOn(text, name, values, node, errors);
+    case Value.IntValue(number) -> textOfNumber(number.toString(), name, node, errors);
+    case Value.FloatValue(number) -> textOfNumber(number.toString(), name, node, errors);
+    case Value.BoolValue(flag) -> textOfNumber(flagText(flag), name, node, errors);
+    case Value.TimeValue(millis) -> textOfNumber(HostRuntime.formatTime(millis), name, node, errors);
+    case Value.DurationValue(seconds) -> textOfNumber(spanText(seconds), name, node, errors);
+    case Value.PathValue(path) -> pathCallOn(path, name, values, node, errors);
+    case Value.ListValue(items) -> listCallOn(items, name, node, errors);
+    case _ -> fail(errors, "this value has no call \"" + name + "\"", node);
+};
+
+fn flagText(flag: Boolean): String = if (flag) then "true" else "false";
+
+/// The one call that Int, Float, Bool, Time, and Duration share.
+fn textOfNumber(text: String, name: String, node: Checked, errors: &ArrayList<RunError>): Value {
+    if (name == "toString") return Value.StrValue(text);
+    return fail(errors, "this value has no call \"" + name + "\"", node);
+}
+
+fn textCallOn(
+    text: String,
+    name: String,
+    values: ArrayList<Value>,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    if (name == "length") return Value.IntValue(text.length());
+    if (name == "trim") return Value.StrValue(text.trim());
+    if (name == "toLowerCase") return Value.StrValue(text.toLowerCase());
+    if (name == "toUpperCase") return Value.StrValue(text.toUpperCase());
+    if (name == "toString") return Value.StrValue(text);
+    if (name == "startsWith") return Value.BoolValue(text.startsWith(textAt(values, 0)));
+    if (name == "endsWith") return Value.BoolValue(text.endsWith(textAt(values, 0)));
+    if (name == "contains") return Value.BoolValue(text.contains(textAt(values, 0)));
+    if (name == "replace") return Value.StrValue(text.replace(textAt(values, 0), textAt(values, 1)));
+    if (name == "split") return Value.ListValue(splitText(text, textAt(values, 0)));
+    if (name == "toInt") return numberOption(text.toInt());
+    return fail(errors, "text has no call \"" + name + "\"", node);
+}
+
+fn numberOption(found: Option<Int>): Value = match (found) {
+    case Option.Some(number) -> Value.SomeValue(Value.IntValue(number));
+    case Option.None() -> Value.NoneValue();
+};
+
+/// Splits on literal text. An empty separator gives the whole text as one item.
+fn splitText(text: String, separator: String): ArrayList<Value> {
+    let mut parts = ArrayList<Value>.empty();
+    if (separator.length() == 0) {
+        parts.add(Value.StrValue(text));
+        return parts;
+    }
+    let mut rest = text;
+    let mut found = rest.indexOf(separator);
+    while (found >= 0) {
+        parts.add(Value.StrValue(rest.substring(0, found).getOrElse("")));
+        rest = rest.substring(found + separator.length(), rest.length()).getOrElse("");
+        found = rest.indexOf(separator);
+    }
+    parts.add(Value.StrValue(rest));
+    return parts;
+}
+
+fn pathCallOn(
+    path: String,
+    name: String,
+    values: ArrayList<Value>,
+    node: Checked,
+    errors: &ArrayList<RunError>
+): Value {
+    if (name == "toString") return Value.StrValue(path);
+    if (name == "join") {
+        return Value.PathValue(
+            DiskPath.from(path).resolve(textAt(values, 0)).normalize().toString()
+        );
+    }
+    if (name == "parent") return pathOption(DiskPath.from(path).parent());
+    return fail(errors, "a path has no call \"" + name + "\"", node);
+}
+
+fn pathOption(found: Option<DiskPath>): Value = match (found) {
+    case Option.Some(parent) -> Value.SomeValue(Value.PathValue(parent.toString()));
+    case Option.None() -> Value.NoneValue();
+};
+
+fn listCallOn(items: ArrayList<Value>, name: String, node: Checked, errors: &ArrayList<RunError>): Value {
+    if (name == "length") return Value.IntValue(items.size);
+    return fail(errors, "a list has no call \"" + name + "\"", node);
+}
+
+/// A duration as text: `2d 3h 4m 5s`. Zero parts are left out, and an empty duration is
+/// `0s`.
+fn spanText(seconds: Long): String {
+    let negative = seconds < 0L;
+    let mut left = if (negative) then 0L - seconds else seconds;
+    let days = left / 86400L;
+    left = left % 86400L;
+    let hours = left / 3600L;
+    left = left % 3600L;
+    let minutes = left / 60L;
+    let rest = left % 60L;
+    let mut text = "";
+    if (days > 0L) text = text + days.toString() + "d";
+    if (hours > 0L) text = joinPart(text, hours.toString() + "h");
+    if (minutes > 0L) text = joinPart(text, minutes.toString() + "m");
+    if (rest > 0L) text = joinPart(text, rest.toString() + "s");
+    if (text.length() == 0) text = "0s";
+    if (negative) text = "-" + text;
+    return text;
+}
+
+fn joinPart(text: String, part: String): String {
+    if (text.length() == 0) return part;
+    return text + " " + part;
 }
 
 fn copyEnv(env: ArrayList<NamedValue>): &ArrayList<NamedValue> {

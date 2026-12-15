@@ -489,10 +489,27 @@ fn application(
     return target;
 }
 
+/// One argument after a name, as `f x`: one atom with its postfixes. A binary expression
+/// would take the argument's place, so `f a + b` is `(f a) + b`.
 fn argument(
     tokens: ArrayList<Token>,
     position: &Array<Int>,
     errors: &ArrayList<ParseError>
+): Arg = argumentOf(tokens, position, errors, false);
+
+/// One argument inside parentheses, as `f(a + b)`: the comma or the closing parenthesis
+/// ends it, so a positional argument can be any expression.
+fn parenArgument(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Arg = argumentOf(tokens, position, errors, true);
+
+fn argumentOf(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>,
+    insideParens: Boolean
 ): Arg {
     if (kindAt(tokens, position) is TokenKind.Identifier
         and kindAfter(tokens, position) is TokenKind.Equal) {
@@ -502,6 +519,7 @@ fn argument(
         let value = logicalOr(tokens, position, errors);
         return Arg.NamedArg(nameToken.text, value);
     }
+    if (insideParens) return Arg.PositionalArg(logicalOr(tokens, position, errors));
     return Arg.PositionalArg(postfixExpression(tokens, position, errors));
 }
 
@@ -546,10 +564,10 @@ fn argumentList(
 ): ArrayList<Arg> {
     let mut args = ArrayList<Arg>.empty();
     if (kindAt(tokens, position) is not TokenKind.RightParen) {
-        args.add(argument(tokens, position, errors));
+        args.add(parenArgument(tokens, position, errors));
         while (kindAt(tokens, position) is TokenKind.Comma) {
             advance(tokens, position);
-            args.add(argument(tokens, position, errors));
+            args.add(parenArgument(tokens, position, errors));
         }
     }
     return args;
@@ -616,6 +634,9 @@ fn atom(
     }
     if (kind is TokenKind.KwLet) {
         return letExpression(tokens, position, errors);
+    }
+    if (kind is TokenKind.KwMatch) {
+        return matchExpression(tokens, position, errors);
     }
 
     errors.add(ParseError.new("expected a value, found " + describe(token), token.line, token.column));
@@ -722,6 +743,150 @@ fn letExpression(
     expect(tokens, position, TokenKind.KwIn(), errors);
     let body = expression(tokens, position, errors);
     return Node.new(Expr.Let(nameToken.text, declared, value, body), start.line, start.column);
+}
+
+/// `match value { pattern -> body, pattern -> body }`. The value is one value with its
+/// postfixes, so `{` opens the arms. A comma separates the arms, and a comma before `}`
+/// is allowed.
+fn matchExpression(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Node {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwMatch(), errors);
+    let value = postfixExpression(tokens, position, errors);
+    expect(tokens, position, TokenKind.LeftBrace(), errors);
+    let mut arms = ArrayList<MatchArm>.empty();
+    if (kindAt(tokens, position) is not TokenKind.RightBrace) {
+        arms.add(matchArm(tokens, position, errors));
+        let mut more = true;
+        while (more) {
+            if (kindAt(tokens, position) is TokenKind.Comma) {
+                advance(tokens, position);
+                if (kindAt(tokens, position) is TokenKind.RightBrace) {
+                    more = false;
+                } else {
+                    arms.add(matchArm(tokens, position, errors));
+                }
+            } else {
+                more = false;
+            }
+        }
+    }
+    expect(tokens, position, TokenKind.RightBrace(), errors);
+    return Node.new(Expr.Match(value, arms), start.line, start.column);
+}
+
+fn matchArm(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): MatchArm {
+    let item = matchPattern(tokens, position, errors);
+    expect(tokens, position, TokenKind.Arrow(), errors);
+    let body = expression(tokens, position, errors);
+    return MatchArm.new(item, body);
+}
+
+/// One pattern. A lowercase name binds the value. A capital name is a case: a bare one
+/// as `None`, or one value in parentheses as `Some(x)`. The value of a case is a name
+/// or `_`.
+fn matchPattern(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Pattern {
+    let token = peek(tokens, position);
+    let kind = token.kind;
+    if (kind is TokenKind.Underscore) {
+        advance(tokens, position);
+        return Pattern.WildPattern();
+    }
+    if (kind is TokenKind.KwTrue) {
+        advance(tokens, position);
+        return Pattern.LiteralPattern(PatternValue.PatternBool(true));
+    }
+    if (kind is TokenKind.KwFalse) {
+        advance(tokens, position);
+        return Pattern.LiteralPattern(PatternValue.PatternBool(false));
+    }
+    if (kind is TokenKind.IntLiteral) {
+        advance(tokens, position);
+        return Pattern.LiteralPattern(PatternValue.PatternInt(token.text.toInt().getOrElse(0)));
+    }
+    if (kind is TokenKind.FloatLiteral) {
+        advance(tokens, position);
+        return Pattern.LiteralPattern(
+            PatternValue.PatternFloat(token.text.toFloat().getOrElse(0.0))
+        );
+    }
+    if (kind is TokenKind.StrLiteral) {
+        advance(tokens, position);
+        return Pattern.LiteralPattern(PatternValue.PatternStr(token.text));
+    }
+    if (kind is TokenKind.Minus and kindAfter(tokens, position) is TokenKind.IntLiteral) {
+        advance(tokens, position);
+        let number = peek(tokens, position);
+        advance(tokens, position);
+        return Pattern.LiteralPattern(
+            PatternValue.PatternInt(0 - number.text.toInt().getOrElse(0))
+        );
+    }
+    if (kind is TokenKind.LeftParen and kindAfter(tokens, position) is TokenKind.RightParen) {
+        advance(tokens, position);
+        advance(tokens, position);
+        return Pattern.LiteralPattern(PatternValue.PatternUnit());
+    }
+    if (kind is TokenKind.Identifier) {
+        advance(tokens, position);
+        if (kindAt(tokens, position) is TokenKind.LeftParen) {
+            advance(tokens, position);
+            let item = caseValue(tokens, position, errors);
+            expect(tokens, position, TokenKind.RightParen(), errors);
+            return Pattern.CasePattern(token.text, item);
+        }
+        if (startsLower(token.text)) return Pattern.NamePattern(token.text);
+        return Pattern.CasePattern(token.text, Option<Pattern>.None());
+    }
+    errors.add(ParseError.new("expected a pattern, found " + describe(token), token.line, token.column));
+    if (kind is not TokenKind.Eof) advance(tokens, position);
+    return Pattern.WildPattern();
+}
+
+/// The value of a case in a pattern: a lowercase name, or `_`.
+fn caseValue(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): Option<Pattern> {
+    let token = peek(tokens, position);
+    if (token.kind is TokenKind.Underscore) {
+        advance(tokens, position);
+        return Option.Some(Pattern.WildPattern());
+    }
+    if (token.kind is TokenKind.Identifier and startsLower(token.text)) {
+        advance(tokens, position);
+        return Option.Some(Pattern.NamePattern(token.text));
+    }
+    errors.add(
+        ParseError.new(
+            "a case in a pattern takes a name or _",
+            token.line,
+            token.column
+        )
+    );
+    if (token.kind is not TokenKind.RightParen and token.kind is not TokenKind.Eof) {
+        advance(tokens, position);
+    }
+    return Option<Pattern>.None();
+}
+
+/// Whether a written name binds a value in a pattern: it starts with a lowercase letter.
+fn startsLower(name: String): Boolean {
+    if (name.length() == 0) return false;
+    let first = name.substring(0, 1).getOrElse("");
+    return first == first.toLowerCase() and first != first.toUpperCase();
 }
 
 fn binaryNode(op: BinaryOp, left: Node, right: Node, start: Token): Node =
@@ -861,6 +1026,7 @@ fn spelling(kind: TokenKind): String = match (kind) {
     case TokenKind.KwElse() -> "else";
     case TokenKind.KwLet() -> "let";
     case TokenKind.KwIn() -> "in";
+    case TokenKind.KwMatch() -> "match";
     case TokenKind.LeftParen() -> "(";
     case TokenKind.RightParen() -> ")";
     case TokenKind.LeftBracket() -> "[";
@@ -885,6 +1051,7 @@ fn spelling(kind: TokenKind): String = match (kind) {
     case TokenKind.Greater() -> ">";
     case TokenKind.GreaterEqual() -> ">=";
     case TokenKind.Backslash() -> "\\";
+    case TokenKind.Underscore() -> "_";
     case TokenKind.Newline() -> "a line break";
     case TokenKind.Eof() -> "the end of the file";
 };

@@ -3,6 +3,9 @@ package juno.host;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 
 /**
@@ -26,5 +29,11 @@ public final class HostRuntime {
         } catch (NoSuchAlgorithmException cause) {
             throw new IllegalStateException("SHA-256 is unavailable", cause);
         }
+    }
+
+    /** The time in UTC as ISO-8601 text with second precision, such as 2026-12-15T13:52:21Z. */
+    public static String formatTime(long millis) {
+        Instant at = Instant.ofEpochMilli(millis).truncatedTo(ChronoUnit.SECONDS);
+        return DateTimeFormatter.ISO_INSTANT.format(at);
     }
 }

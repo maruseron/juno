@@ -20,7 +20,11 @@ public type Value =
     | RecordValue(fields: ArrayList<ValueField>)
     | FunctionValue(function: Function)
     | OkValue(value: Value)
-    | ErrValue(message: String);
+    | ErrValue(message: String)
+    | SomeValue(value: Value)
+    | NoneValue
+    | FileKindValue(kind: String)
+    | FsErrorValue(message: String);
 
 /// The fields a `File` value carries.
 public type FileData =(
@@ -74,6 +78,10 @@ public fn show(value: Value): String =
         case Value.FunctionValue(function) -> functionText(function);
         case Value.OkValue(item) -> "ok(" + show(item) + ")";
         case Value.ErrValue(message) -> "err(" + message + ")";
+        case Value.SomeValue(item) -> "some(" + show(item) + ")";
+        case Value.NoneValue() -> "none";
+        case Value.FileKindValue(kind) -> "file-kind(" + kind + ")";
+        case Value.FsErrorValue(message) -> "fs-error(" + message + ")";
     };
 
 fn itemText(items: ArrayList<Value>): String {
