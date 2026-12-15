@@ -46,6 +46,7 @@ public fn bindParamsAt(
     if (wantsHelp(args)) return BindOutcome.ShowHelp();
     let given = ArrayList<String>.empty();
     let values = ArrayList<NamedValue>.empty();
+    let listItems = ArrayList<ListItem>.empty();
     let mut index = 0;
     while (index < args.size) {
         let token = args.at(index).getOrElse("");
@@ -70,7 +71,7 @@ public fn bindParamsAt(
             );
         }
         let param = found.getOrElse(emptyParam());
-        if (containsName(given, flag)) {
+        if (containsName(given, flag) and not isListType(param.kind)) {
             return BindOutcome.ArgumentRejected(
                 flag,
                 "option --" + flag + " was given more than once"
@@ -102,7 +103,7 @@ public fn bindParamsAt(
             text = next;
             index = index + 1;
         }
-        let converted = convertValue(param.kind, text, base);
+        let converted = convertItem(param.kind, text, base);
         if (not isSomeValue(converted)) {
             return BindOutcome.ArgumentRejected(
                 flag,
@@ -114,10 +115,16 @@ public fn bindParamsAt(
                     + text + "\""
             );
         }
-        values.add(NamedValue.new(param.name, converted.getOrElse(Value.UnitValue())));
+        let item = converted.getOrElse(Value.UnitValue());
+        if (isListType(param.kind)) {
+            listItems.add(ListItem.new(param.name, item));
+        } else {
+            values.add(NamedValue.new(param.name, item));
+        }
         given.add(flag);
         index = index + 1;
     }
+    for (let entry in listValues(listItems)) values.add(entry);
     for (let param in script.params) {
         if (containsName(given, param.name)) continue;
         if (isSomeChecked(param.value)) continue;
@@ -150,8 +157,102 @@ fn convertValue(kind: ValueType, text: String, base: String): Option<Value> =
         case ValueType.PathType() -> Option.Some(
             Value.PathValue(absolutePath(text, base))
         );
+        case ValueType.DurationType() -> durationValue(text);
         case _ -> Option<Value>.None();
     };
+
+/// One item for a param. A `List` param converts each flag into one item of its type.
+fn convertItem(kind: ValueType, text: String, base: String): Option<Value> = match (kind) {
+    case ValueType.ListType(item) -> convertValue(item, text, base);
+    case _ -> convertValue(kind, text, base);
+};
+
+fn isListType(kind: ValueType): Boolean = match (kind) {
+    case ValueType.ListType(item) -> true;
+    case _ -> false;
+};
+
+/// Groups the collected items by param name, one `NamedValue` per `List` param.
+type ListItem = (name: String, item: Value);
+
+fn listValues(collected: ArrayList<ListItem>): ArrayList<NamedValue> {
+    let values = ArrayList<NamedValue>.empty();
+    let seen = ArrayList<String>.empty();
+    for (let entry in collected) {
+        if (not containsName(seen, entry.name)) {
+            seen.add(entry.name);
+            let items = ArrayList<Value>.empty();
+            for (let other in collected) {
+                if (other.name == entry.name) items.add(other.item);
+            }
+            values.add(NamedValue.new(entry.name, Value.ListValue(items)));
+        }
+    }
+    return values;
+}
+
+/// A duration as text: one or more parts of a count and a unit, as `7d`, `2h`, `30m`,
+/// `10s`, or `1d3h`. A leading `-` makes it negative.
+fn durationValue(text: String): Option<Value> {
+    if (text.length() == 0) return Option<Value>.None();
+    let mut index = 0;
+    let negative = text.startsWith("-");
+    if (negative) index = 1;
+    let mut total = 0L;
+    let mut parts = 0;
+    let mut ok = true;
+    while (ok and index < text.length()) {
+        let part = durationPart(text, index);
+        if (not hasPart(part)) {
+            ok = false;
+        } else {
+            let found = part.getOrElse(DurationPart.new(0, 1L, 0));
+            total = total + found.count.toLong() * found.factor;
+            parts = parts + 1;
+            index = found.next;
+            while (index < text.length() and text.substring(index, index + 1).getOrElse("") == " ") {
+                index = index + 1;
+            }
+        }
+    }
+    if (not ok or parts == 0) return Option<Value>.None();
+    if (negative) total = 0L - total;
+    return Option.Some(Value.DurationValue(total));
+}
+
+type DurationPart = (count: Int, factor: Long, next: Int);
+
+/// One `<count><unit>` part at `start`: its count, its seconds per unit, and the place
+/// after it.
+fn durationPart(text: String, start: Int): Option<DurationPart> {
+    let mut index = start;
+    while (index < text.length() and isDigitText(text.substring(index, index + 1).getOrElse(""))) {
+        index = index + 1;
+    }
+    if (index == start or index >= text.length()) return Option<DurationPart>.None();
+    let digits = text.substring(start, index).getOrElse("");
+    let count: Option<Int> = digits.toInt();
+    if (not hasInt(count)) return Option<DurationPart>.None();
+    let unit = text.substring(index, index + 1).getOrElse("");
+    let factor = unitFactor(unit);
+    if (factor < 0L) return Option<DurationPart>.None();
+    return Option.Some(DurationPart.new(count.getOrElse(0), factor, index + 1));
+}
+
+fn unitFactor(unit: String): Long {
+    if (unit == "d") return 86400L;
+    if (unit == "h") return 3600L;
+    if (unit == "m") return 60L;
+    if (unit == "s") return 1L;
+    return 0L - 1L;
+}
+
+fn isDigitText(ch: String): Boolean = ch.length() == 1 and "0123456789".contains(ch);
+
+fn hasPart(part: Option<DurationPart>): Boolean = match (part) {
+    case Option.Some(_) -> true;
+    case Option.None() -> false;
+};
 
 fn intValue(text: String): Option<Value> {
     let parsed: Option<Int> = text.toInt();

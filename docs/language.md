@@ -111,14 +111,19 @@ are settled for it.
   the general form.
 - **Params from the command line.** Each flag names a param: `--days 7` or `--days=7`
   sets `days`. A `Bool` param uses the bare `--name` for true and `--name=false` for
-  false. An unknown, repeated, or missing required flag is an error that names the param.
-  Integer text is strict: a sign is allowed, but overflow, whitespace, and trailing junk
-  are not. A `Path` argument resolves against the directory the user ran the command in,
-  not the catalog.
+  false. A `List` param takes the flag once per item: `--ext log --ext txt` gives a list
+  of two items. An unknown, repeated, or missing required flag is an error that names
+  the param. Integer text is strict: a sign is allowed, but overflow, whitespace, and
+  trailing junk are not. `Duration` text is one or more count-and-unit parts, as `7d`,
+  `2h`, `30m`, `10s`, or `1d3h`; a leading `-` makes it negative. A `Path` argument
+  resolves against the directory the user ran the command in, not the catalog, and so
+  does each item of a `List Path` param.
 - **Required params.** A param with no default must be supplied. A param with a default
   may be omitted. `--help` is handled before binding, so it works with missing required
   params. A default may use a def and the params declared before it. A default that
-  uses a later param, or itself, is an error.
+  uses a later param, or itself, is an error. A required param needs a type the command
+  line can give a value: `Int`, `Float`, `Str`, `Bool`, `Path`, `Duration`, or a `List`
+  of one of those. Another type needs a default.
 - **Command flags.** `--yes`, `--dry-run`, and `--help` belong to the run command, not to
   a script. A script param may not use those names.
 - **Output.** `run` prints the value of a query as text. A scalar prints on one line, a

@@ -225,6 +225,11 @@ A param is a flag on the command line: `--days 7` or `--days=7`. Everything afte
 script name belongs to the script. Juno's own flags, such as `--dry-run` and `--yes`, come
 before the name.
 
+A `Duration` param takes text with units: `--age 1d2h`. A `List` param takes the flag once
+per item: `--ext log --ext txt`. A param of a type that a flag cannot supply, such as
+`File` or `Option Str`, needs a default. `juno add` rejects a required param of such a
+type.
+
 ## Get started
 
 Build the program with `./build.sh` (POSIX) or `./build.ps1` (Windows). The README has

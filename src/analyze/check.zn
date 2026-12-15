@@ -114,6 +114,7 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
     for (let item in script.params) {
         addBinding(scope, paramBinding(item, errors), item.line, item.column, errors);
         let kind = bindingOf(scope, item.name).kind;
+        checkParamSupplied(item, kind, errors);
         let later = laterParamNames(script.params, index);
         let value = checkParamDefault(item, kind, scope, later, errors);
         params.add(CheckedParam.new(item.name, kind, value));
@@ -198,6 +199,33 @@ fn defBinding(item: DefDecl, errors: &ArrayList<AnalyzeError>): Binding {
 }
 
 /// Checks the optional default of one param. A required param has no default to check.
+/// A required param needs a type the command line can give a value. A type it cannot
+/// supply needs a default.
+fn checkParamSupplied(
+    item: ParamDecl,
+    kind: ValueType,
+    errors: &ArrayList<AnalyzeError>
+): Unit = match (item.value) {
+    case Option.None() -> reportUnbindable(item, kind, errors);
+    case Option.Some(node) -> ();
+};
+
+fn reportUnbindable(
+    item: ParamDecl,
+    kind: ValueType,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    if (bindableParamType(kind)) return;
+    if (hasVariable(kind)) return;
+    addError(
+        errors,
+        "param \"" + item.name + "\" has type " + show(kind)
+            + ", which the command line cannot supply; give it a default",
+        item.line,
+        item.column
+    );
+}
+
 fn checkParamDefault(
     item: ParamDecl,
     kind: ValueType,

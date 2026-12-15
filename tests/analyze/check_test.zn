@@ -343,9 +343,10 @@ public fn checksTopLevelValues(): Unit performs TestFailure {
     assertEquals("Unit", show(scriptOf(outcome).kind));
 }
 
-/// A param default may use an earlier param, but not a later one or itself.
+/// A param default may use an earlier param, but not a later one or itself, and a
+/// required param needs a type the command line can give a value.
 @Test
-public fn rejectsAForwardReferenceInAParamDefault(): Unit performs TestFailure {
+public fn checksParamDefaultsAndTypes(): Unit performs TestFailure {
     let forward = checked(
         "script t \"d\"\nparam out: Path = dir.join(\"out.txt\")\nparam dir: Path = \".\"\n\nwrite(out, \"x\")\n"
     );
@@ -357,6 +358,18 @@ public fn rejectsAForwardReferenceInAParamDefault(): Unit performs TestFailure {
     let itself = checked("script t \"d\"\nparam x: Int = x + 1\n\n1\n");
     assertTrue(failed(itself), "a default cannot use itself");
     assertContains(problem(itself), "the default of \"x\" uses \"x\" itself");
+    let file = checked("script t \"d\"\nparam f: File\n\n1\n");
+    assertTrue(failed(file), "a required File param fails");
+    assertContains(
+        problem(file),
+        "param \"f\" has type File, which the command line cannot supply; give it a default"
+    );
+    let at = checked("script t \"d\"\nparam at: Time = now()\n\n1\n");
+    assertFalse(failed(at), "a Time default is fine");
+    let names = checked("script t \"d\"\nparam names: List Str\n\nnames\n");
+    assertFalse(failed(names), "a required List Str param is fine");
+    let files = checked("script t \"d\"\nparam list: List File\n\n1\n");
+    assertTrue(failed(files), "a required List File param fails");
 }
 
 // ---------------------------------------------------------------------------

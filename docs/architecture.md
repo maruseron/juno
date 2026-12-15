@@ -205,7 +205,9 @@ footprint for the script and one for each def.
   nested `let` around the action, so the checked tree keeps one shape and the effect
   walk needs no new case.
 - **A param default sees only earlier params.** A default that names a later param, or
-  the param itself, is rejected before the script is stored.
+  the param itself, is rejected before the script is stored. A required param also needs
+  a type the command line can supply, so `juno add` rejects a required `File` or `Time`
+  param; a default satisfies the rule.
 
 ### Effect rules
 

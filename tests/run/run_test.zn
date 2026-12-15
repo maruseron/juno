@@ -27,6 +27,7 @@ import catalog.recordRun;
 import catalog.renderHash;
 import catalog.sourceHash;
 
+import interpret.NamedValue;
 import interpret.PlanChange;
 import interpret.PlanEntry;
 import interpret.Value;
@@ -105,6 +106,15 @@ public fn bindsIntsStrictly(): Unit performs TestFailure {
     let negative = bindParams(script, rtArgs("--days", "-1"));
     assertEquals(-1, rtIntValue(negative));
     assertEquals(7, rtIntValue(bindParams(script, rtArgs("--days=7"))));
+    assertEquals(93600L, rtDurationValue(bindParams(script, rtArgs("--days", "1", "--age", "1d2h"))));
+    assertEquals(-604800L, rtDurationValue(bindParams(script, rtArgs("--days", "1", "--age", "-7d"))));
+    assertTrue(
+        bindRejected(bindParams(script, rtArgs("--days", "1", "--age", "7.days")), "age"),
+        "duration text needs a unit"
+    );
+    let list = bindParams(script, rtArgs("--days", "1", "--ext", "log", "--ext", "txt"));
+    let items = rtValueOf(list, "ext").getOrElse(Value.UnitValue());
+    assertEquals("[log, txt]", interpret.inlineText(items));
 }
 
 @Test
@@ -452,11 +462,33 @@ public fn aValueFollowsASuccessfulPlan(): Unit performs TestFailure {
     rtClean(base);
 }
 
+fn rtDurationValue(outcome: BindOutcome): Long =
+    match (rtValueOf(outcome, "age")) {
+        case Option.Some(Value.DurationValue(seconds)) -> seconds;
+        case _ -> -1L;
+    };
+
+fn rtValueOf(outcome: BindOutcome, name: String): Option<Value> =
+    match (outcome) {
+        case BindOutcome.Bound(values) -> namedValue(values, name);
+        case _ -> Option<Value>.None();
+    };
+
+fn namedValue(values: ArrayList<NamedValue>, name: String): Option<Value> {
+    for (let item in values) {
+        if (item.name == name) return Option.Some(item.value);
+    }
+    return Option<Value>.None();
+}
+
 // ---------------------------------------------------------------------------
 // Scripts
 // ---------------------------------------------------------------------------
 fn rtRequiredScript(): CheckedScript =
-    rtScriptOf("p", "script p \"d\"\nparam days: Int\n\n1\n");
+    rtScriptOf(
+        "p",
+        "script p \"d\"\nparam days: Int\nparam age: Duration = 30.days\nparam ext: List Str = []\n\n1\n"
+    );
 
 fn rtBoolScript(): CheckedScript =
     rtScriptOf("p", "script p \"d\"\nparam force: Bool = false\n\n1\n");

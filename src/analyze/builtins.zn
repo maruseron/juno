@@ -477,6 +477,19 @@ fn optional(name: String, kind: ValueType): ParamSpec = ParamSpec.new(name, kind
 
 fn fallible(ok: ValueType): ValueType = ValueType.ResultType(ok, ValueType.FsErrorType());
 
+/// True when a command-line flag can give this type a value. A record, a function,
+/// `Option`, `Result`, or `FsError` cannot, and neither can a `List` of one of them.
+public fn bindableParamType(kind: ValueType): Boolean = match (kind) {
+    case ValueType.IntType() -> true;
+    case ValueType.FloatType() -> true;
+    case ValueType.StrType() -> true;
+    case ValueType.BoolType() -> true;
+    case ValueType.PathType() -> true;
+    case ValueType.DurationType() -> true;
+    case ValueType.ListType(item) -> bindableParamType(item);
+    case _ -> false;
+};
+
 fn variable(name: String): ValueType = ValueType.VariableType(name);
 
 fn functionOf(params: ArrayList<ValueType>, result: ValueType): ValueType =
