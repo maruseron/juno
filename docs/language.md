@@ -2,10 +2,9 @@
 
 ## Status
 
-The scanner, parser, analyzer, interpreter, and executor are implemented. The catalog and
-command-line front end are not, so a user cannot yet register or run a script through Juno.
-The language surface below is the implemented first slice, except where a point is marked
-planned.
+The scanner, parser, analyzer, interpreter, executor, catalog, and command-line front end
+are implemented, so a user can register and run a script through Juno. The language surface
+below is the implemented first slice, except where a point is marked planned.
 
 ## Goal
 
@@ -117,8 +116,7 @@ are settled for it.
 - **Output (planned).** `run` prints a value as text. A list prints one item per line. A
   record prints one `field: value` per line.
 - **One script is one unit.** A script cannot call another script.
-- **File name (planned).** A script is a `<name>.juno` file. The file name is the script
-  name.
+- **File name.** A script is a `<name>.juno` file. The file name is the script name.
 
 ### Built-in steps
 

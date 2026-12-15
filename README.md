@@ -2,7 +2,8 @@
 
 Juno is a small scripting language for file system work. You write short scripts that
 move, rename, copy, read, and check files. You can also write logic on top of that work:
-conditions, loops over file lists, and small transformations.
+conditions, iteration over file lists with `map`, `filter`, and `fold`, and small
+transformations.
 
 One program holds the whole toolchain and the language runtime. The build contains the
 scanner, parser, analyzer, interpreter, executor, catalog, and command-line front end.
@@ -44,6 +45,27 @@ Working prototype. The five-stage language pipeline, the plan executor, the cata
 store operations, the run pipeline, and the command-line front end are implemented and
 tested. `src/juno.zn` reads the arguments and hands them to `cliMain`.
 
+## Usage
+
+```sh
+juno add ./clean_logs.juno          # check the script and register it
+juno list                           # show the scripts, badges, and state
+juno show clean_logs                # description, params, footprints, source
+juno run --dry-run clean_logs --dir ./logs --days 7
+juno run clean_logs --dir ./logs --days 7
+juno run clean_logs --help          # the script's params and defaults
+juno remove clean_logs              # move it into the catalog's .removed/
+juno verify                         # report catalog problems
+juno refresh                        # rebuild metadata from the sources
+juno help run                       # one command's help
+```
+
+A param is a flag after the script name: `--days 7` or `--days=7`. Juno's own flags come
+before the name, so `juno run --dry-run clean_logs --days 7` gives the script the flag
+`--days`. The catalog root comes from `--root`, then `JUNO_HOME`, then `~/.juno`.
+
+The [guide](docs/guide.md) walks through the language and the concepts.
+
 ## Exit status
 
 | Code | Meaning | Examples |
@@ -61,9 +83,11 @@ stdout; diagnostics, warnings, and the confirmation prompt go to stderr.
 ## Documents
 
 - [docs/](docs/README.md) - index of all documentation.
+- [docs/guide.md](docs/guide.md) - the guide: what Juno is, its concepts, and a first script.
 - [docs/language.md](docs/language.md) - language goals, the implemented surface, and deferred scope.
-- [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the planned command line.
+- [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the command line.
 - [docs/catalog.md](docs/catalog.md) - the catalog: how scripts are stored, found, and run.
+- [docs/grammar.ebnf](docs/grammar.ebnf) - the grammar the parser implements.
 
 ## Build
 
@@ -71,7 +95,7 @@ The project uses Zeron 0.11.0 and needs JDK 25 or later.
 
 The interpreter needs four file facts that the Zeron standard library does not expose:
 name, extension, size, and modification time. The executor needs copy and move. The catalog
-needs session facts and content hashing. They get them through small Java facades in
+needs a content hash and a terminal check. They get them through two small Java facades in
 `java/juno/host/`, declared to Zeron in `src/juno/host/`.
 
 Zeron does not compile Java sources, and its manifest has no pre-build hook.
@@ -92,11 +116,37 @@ platform; it compiles the facades and then forwards to Zeron.
 With no arguments, each script runs `zeron build`. Any argument is passed through to
 `zeron`, so a command cannot skip the facade compile.
 
-`zeron run` starts `main` in `src/juno.zn`. It does not pass arguments through, so to
-give Juno arguments, build first and then start the built classes with `java`.
+`zeron run` starts `main` in `src/juno.zn` but does not pass arguments through. To give
+Juno arguments, build first and then start the built classes with `java`. Point the
+classpath at the output folder, the facade classes, and the Zeron `lib` folder
+(`<zeron-home>` is the folder that holds Zeron's `bin/` and `lib/`):
 
-The scripts keep the Java surface from falling behind: every Zeron command recompiles the
-tiny facades first. Juno code otherwise uses only Zeron and the standard library. The
-facades are called without `unsafe`; Juno never reaches a general Java API.
+```sh
+# POSIX
+./build.sh
+java -cp "dist:java/classes:<zeron-home>/lib/*" juno list
+```
+
+```powershell
+# Windows PowerShell
+./build.ps1
+java -cp "dist;java/classes;<zeron-home>/lib/*" juno list
+```
+
+The wrapper scripts keep the Java surface from falling behind: every Zeron command
+recompiles the tiny facades first. Juno code uses the Zeron standard library and the two
+facades. The only Java it names directly is `java.lang.System`, for the clock, the user
+home, and the error stream. The facades are called without `unsafe`.
 
 The manifest is `zeron.toml`. The entry file is `src/juno.zn`.
+
+## Documentation
+
+The [guide](docs/guide.md) mirrors the shape of this file: a first script, the design
+philosophy, the language features, the concepts, and how to get started.
+
+The [architecture document](docs/architecture.md) covers the five stages, the plan, the
+host boundary, and the command line.
+
+The [catalog document](docs/catalog.md) covers names, storage, the metadata file, the
+store operations, and the run pipeline.

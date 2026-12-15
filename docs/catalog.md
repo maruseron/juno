@@ -56,9 +56,12 @@ catalog/
   clean_logs.juno        the source that runs
   clean_logs.meta        name, hash, description, params, footprints, analyzer version
   .removed/
-    clean_logs-<timestamp>.juno
-    clean_logs-<timestamp>.meta
+    clean_logs-<number>.juno
+    clean_logs-<number>.meta
 ```
+
+The `<number>` in a removed name is a suffix that no kept file uses. `remove` starts from
+the clock in milliseconds and adds one until the name is free.
 
 The `.meta` file is plain text, one `key: value` per line. A user can read it. It is
 advisory, not executable: the `.juno` source is authoritative, and a disagreement is
@@ -191,9 +194,16 @@ stored count would be a cache of a cache.
 
 ### When metadata is rebuilt
 
-`add` writes the metadata after a successful analysis, and `refresh` rebuilds it from the
-current source. Both are safe opportunities: Juno holds the source, a new analysis
-succeeded, and no file change is in flight. A newer `format` is never overwritten.
+Three operations write metadata, and each writes it after a successful analysis:
+
+- `add` writes it when a script is registered or replaced.
+- `refresh` rebuilds it from the current source.
+- A finished run records its result in it. The record also carries the fresh analysis.
+  A dry run, a declined confirmation, a usage error, and an analysis failure write no
+  record.
+
+Each is a safe opportunity: Juno holds the source, a new analysis succeeded, and no file
+change is in flight. A newer `format` is never overwritten.
 
 `load`, `list`, `show`, and `verify` never rewrite metadata. They report a stale state
 instead: missing, malformed, a hash that no longer matches the normalized source, an
@@ -210,7 +220,8 @@ drops every `observed-*` and `last-*` key, because the old run belongs to differ
 source. An analyzer-only change keeps the run.
 
 `refresh` also deletes orphan metadata: a `*.meta` file with no matching `*.juno` source
-under the catalog root. It leaves `.removed/` and unrelated files alone.
+under the catalog root. It deletes only metadata, never a source. It leaves `.removed/`
+and unrelated files alone.
 
 ## Where scripts live
 
@@ -249,9 +260,9 @@ call them.
 | `load <name>` | Reads one source and the state of its metadata. Never writes. |
 | `list` | Every valid `*.juno` directly under the root, sorted by name. Gives the description, line count, and metadata state. Skips invalid file names. Never writes. |
 | `show <name>` | The source, description, line count, metadata state, and cached facts. Never writes and works on a script that does not check. |
-| `verify` | Returns findings for missing, malformed, stale, or newer metadata, orphan metadata, unreadable sources, and scripts that do not check. Never writes and does not return a boolean. |
+| `verify` | Returns findings for missing, malformed, stale, or newer metadata, orphan metadata, unreadable sources, invalid file names, and scripts that do not check. Never writes and does not return a boolean. |
 | `refresh` | Rebuilds metadata from the current source, deletes orphan metadata, and reports what it could not do. This is the only operation that blesses hand edits. |
-| `remove <name>` | Moves the source and metadata into `.removed/` with a numeric suffix. Never deletes a script and never overwrites an earlier removed file. |
+| `remove <name>` | Moves the source and, when it exists, the metadata into `.removed/` as `<name>-<number>.juno` and `<name>-<number>.meta`. Never deletes a source and never overwrites an earlier removed file. |
 
 The commands also offer `run <name>`, `run --dry-run`, `run --yes`, and `help`. `check`
 waits: `add` runs the check and reports its result. See [architecture.md](architecture.md)
@@ -260,9 +271,10 @@ for the command-line rules and exit statuses.
 `add` and `refresh` analyze the source, because the language can change under a stored
 script. Analysis is cheap.
 
-`remove` moves the source first and the metadata second, matching the write order of
-`add`. If only the source moves, the source still defines the entry and the orphan
-metadata can be cleaned by `refresh`.
+`remove` moves the source first and the metadata second. The source defines whether a
+script exists, so once the source has moved the script is gone from the catalog. If the
+metadata move then fails, `remove` reports it, and the leftover `.meta` is orphan
+metadata: `verify` reports it and `refresh` deletes it.
 
 ## Read-only guarantees
 
@@ -294,7 +306,7 @@ analyzer to succeed. A broken script still has text a user can read.
 | Question | Decision |
 | --- | --- |
 | Names and groups | Flat names. The file name is the name. |
-| Safety | `run` asks before a plan that deletes or moves a file, when the terminal is interactive. `--yes` skips the question. `--dry-run` never writes, so it never asks. |
+| Safety | `run` asks before a plan that deletes, moves, or writes over an existing file, when the terminal is interactive. `--yes` skips the question. `--dry-run` never writes, so it never asks. |
 | History | The sidecar keeps the last run only: when it ran, how it ended, and the observed footprint. |
 
 ## Deferred

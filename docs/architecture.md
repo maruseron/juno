@@ -70,29 +70,59 @@ involved. `now()` reads the clock in the same way.
 
 ## Host boundary
 
-The Zeron standard library reports whether a path exists and whether it is a directory, but
-it does not report a file's name, extension, size, or modification time. The interpreter
-needs all four for a `File` value, and the executor needs copy and move. It gets them
-through `juno.host.HostFiles`, declared in `src/juno/host/host_files.zn` and implemented
-by the tiny Java class `java/juno/host/HostFiles.java`.
+Juno runs on the JVM and reaches the host in two ways: through the Zeron standard library
+and through two small Java facades. The standard library covers text files, path listing,
+directory creation, and deletion. It does not report a file's name, extension, size, or
+modification time, and it has no copy or move. The interpreter needs those facts for a
+`File` value, the executor needs copy and move, and the catalog needs a content hash and
+a terminal check.
 
-The catalog also needs terminal detection and a content hash. Those live in a second
-facade, `juno.host.HostRuntime`, declared in `src/juno/host/host_runtime.zn` and
-implemented by `java/juno/host/HostRuntime.java`.
+### The facades
 
-The facades are the only Java surface the program trusts. `HostFiles` has ten static
-methods: file facts, copy and move, replace variants, and a mapped-exception
-description. `HostRuntime` has two: `interactive` and `sha256`. `HostFiles` maps
-`IOException` to `IoFailure`; `HostRuntime` has no fallible operation. Both are called
-without `unsafe`. The alternative, a direct `unsafe` Java call, would hide the host
-boundary and make every file operation an unchecked exception. The facades keep that
-boundary named, typed, and small.
+| Facade | Declared in | Implemented by | Methods |
+| --- | --- | --- | --- |
+| `juno.host.HostFiles` | `src/juno/host/host_files.zn` | `java/juno/host/HostFiles.java` | `name`, `fileExtension`, `size`, `modified`, `isDirectory`, `copy`, `move`, `copyReplace`, `moveReplace`, `describe` |
+| `juno.host.HostRuntime` | `src/juno/host/host_runtime.zn` | `java/juno/host/HostRuntime.java` | `interactive`, `sha256` |
+
+Every method is static. `HostFiles` maps `IOException` to `IoFailure`, so a file failure
+is a typed effect in Zeron, not an unchecked exception. `HostRuntime` has no fallible
+operation. Both are called without `unsafe`. The alternative, a direct `unsafe` Java call,
+would hide the host boundary and make every file operation an unchecked exception. The
+facades keep that boundary named, typed, and small.
+
+### Who calls what
+
+| Caller | Facade | Methods |
+| --- | --- | --- |
+| Interpreter (`src/interpret/eval.zn`) | `HostFiles` | `name`, `fileExtension`, `size`, `modified`, `isDirectory`, `describe` |
+| Executor (`src/execute/execute.zn`) | `HostFiles` | `copy`, `move`, `describe` |
+| Catalog store (`src/catalog/store.zn`) | `HostFiles` | `name`, `moveReplace`, `describe` |
+| Command dispatch (`src/cli/dispatch.zn`) | `HostFiles` | `name` |
+| Catalog model (`src/catalog/model.zn`) | `HostRuntime` | `sha256` |
+| Console (`src/run/console.zn`) | `HostRuntime` | `interactive` |
+
+### Direct Java calls
+
+Four uses of Java remain in Juno code, and each has a reason:
+
+- `java.lang.System.currentTimeMillis` gives the clock for `now()`, for the run record,
+  and for the suffix of a removed file.
+- `java.lang.System.getProperty("user.home")` gives the default catalog root.
+- `java.lang.System.err` writes the error stream and the confirmation prompt.
+- `java.io.IOException` appears only as the type of a mapped `IoFailure`, passed back to
+  `HostFiles.describe`.
+
+No other Java type is named in `src/`. The Java surface of Juno is the two facades plus
+the clock, the user home, the error stream, and the mapped exception type.
+
+### Building the facades
 
 Zeron does not compile Java sources. `[dependencies].java-sources` only tells the language
 server where to navigate, so the facade classes must be compiled to `java/classes` before
-`zeron build` or `zeron test`. That separate `javac` step is the one weak part of Zeron's
-build process for this project. Zeron's manifest has no pre-build hook, so `build.ps1` and
-`build.sh` compile the facades and then forward to `zeron`; the README gives the commands.
+`zeron build` or `zeron test`; `zeron.toml` names that folder in `java-classpath`. That
+separate `javac` step is the one weak part of Zeron's build process for this project.
+Zeron's manifest has no pre-build hook, so `build.ps1` and `build.sh` compile the facades
+and then forward to `zeron`; the README gives the commands.
 
 ## Order and conflicts
 
@@ -123,8 +153,8 @@ The analyzer does three jobs, in this order:
 1. **Name resolution.** Each name points to one declaration, and each use is in scope.
 2. **Type checking.** As simple as possible. See below.
 3. **Effect inference.** Collects the reads, writes, deletes, moves, and clock reads, and
-   the paths where they are known. The result will be stored in the catalog entry, so
-   `show` can say that a script deletes files before a user runs it.
+   the paths where they are known. The result is stored in the catalog entry, so `list`
+   and `show` can say that a script deletes files before a user runs it.
 
 ### The checked tree
 
@@ -175,9 +205,8 @@ footprint for the script and one for each def.
   clock.
 - **A call carries the effect of the functions it applies.** `map delete` deletes,
   because it applies `delete`. `filter stale` reads, because `stale` reads `f.modified`.
-  So each function argument of a built-in, and each `def` that takes a function,
-  carries one effect variable. The variable is filled in at the call site and closed at
-  the script boundary.
+  A def cannot apply a function argument yet, so a def's effect is fixed by its body, and
+  a built-in that applies a function takes the effect of the value it applies.
 - Without this rule the summary would be wrong: it would show a script that deletes as
   free. A wrong badge is worse than no badge.
 - An `if` takes the effect of both branches. The declared footprint is a warning, so it
@@ -270,6 +299,7 @@ src/
   catalog/           names and paths, source hashing, metadata, and store operations
   run/               param binding, the run pipeline, the console, and the plan check
   cli/               command parsing, dispatch, output, and the process status
+java/juno/host/      the two Java facades, HostFiles and HostRuntime
 docs/                design documents
 ```
 
