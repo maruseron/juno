@@ -621,7 +621,7 @@ fn callOn(
     case Value.FloatValue(number) -> textOfNumber(number.toString(), name, node, errors);
     case Value.BoolValue(flag) -> textOfNumber(flagText(flag), name, node, errors);
     case Value.TimeValue(millis) -> textOfNumber(HostRuntime.formatTime(millis), name, node, errors);
-    case Value.DurationValue(seconds) -> textOfNumber(spanText(seconds), name, node, errors);
+    case Value.DurationValue(seconds) -> textOfNumber(durationText(seconds), name, node, errors);
     case Value.PathValue(path) -> pathCallOn(path, name, values, node, errors);
     case Value.ListValue(items) -> listCallOn(items, name, node, errors);
     case _ -> fail(errors, "this value has no call \"" + name + "\"", node);
@@ -704,32 +704,6 @@ fn pathOption(found: Option<DiskPath>): Value = match (found) {
 fn listCallOn(items: ArrayList<Value>, name: String, node: Checked, errors: &ArrayList<RunError>): Value {
     if (name == "length") return Value.IntValue(items.size);
     return fail(errors, "a list has no call \"" + name + "\"", node);
-}
-
-/// A duration as text: `2d 3h 4m 5s`. Zero parts are left out, and an empty duration is
-/// `0s`.
-fn spanText(seconds: Long): String {
-    let negative = seconds < 0L;
-    let mut left = if (negative) then 0L - seconds else seconds;
-    let days = left / 86400L;
-    left = left % 86400L;
-    let hours = left / 3600L;
-    left = left % 3600L;
-    let minutes = left / 60L;
-    let rest = left % 60L;
-    let mut text = "";
-    if (days > 0L) text = text + days.toString() + "d";
-    if (hours > 0L) text = joinPart(text, hours.toString() + "h");
-    if (minutes > 0L) text = joinPart(text, minutes.toString() + "m");
-    if (rest > 0L) text = joinPart(text, rest.toString() + "s");
-    if (text.length() == 0) text = "0s";
-    if (negative) text = "-" + text;
-    return text;
-}
-
-fn joinPart(text: String, part: String): String {
-    if (text.length() == 0) return part;
-    return text + " " + part;
 }
 
 fn copyEnv(env: ArrayList<NamedValue>): &ArrayList<NamedValue> {

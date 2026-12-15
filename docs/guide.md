@@ -172,6 +172,15 @@ def firstLine(f: File) -> Str =
   }
 ```
 
+A script may also be a query: an action that changes nothing and returns a value. `run`
+prints that value. A scalar prints on one line, a list prints one item per line, and a
+record prints one `field: value` per line. `--dry-run` prints it too, because a query
+changes nothing.
+
+```text
+dir |> files |> map firstLine
+```
+
 ### Effects
 
 The analyzer works out what a script can do. It reads the steps, and for a step that
@@ -240,8 +249,6 @@ rules and the status table.
 
 - 128 nested calls, then an error.
 - 100,000 snapshot reads in one run, then an error.
-- `run` prints the plan and a result line. It does not print the value of a query yet, so
-  a script that returns a value without changing a file prints `Nothing to do.`
 
 ## Documents
 

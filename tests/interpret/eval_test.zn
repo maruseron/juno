@@ -285,6 +285,31 @@ public fn runsTheBodyOfTheChosenArmOnly(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// The text for the user
+// ---------------------------------------------------------------------------
+@Test
+public fn givesOneLineOfTextForEachScalarValue(): Unit performs TestFailure {
+    assertEquals("2", textOf("1 + 1"));
+    assertEquals("hi", textOf("\"hi\""));
+    assertEquals("true", textOf("1 < 2"));
+    assertEquals("42", textOf("\"42\".toInt()"));
+    assertEquals("none", textOf("\"x\".toInt()"));
+    assertEquals("error: no such path: ./no-such-file.txt", textOf("stat(\"./no-such-file.txt\")"));
+    assertEquals("2d 3h", textOf("2.days + 3.hours"));
+    assertEquals("()", textOf("()"));
+}
+
+@Test
+public fn givesOneLinePerItemAndPerRecordField(): Unit performs TestFailure {
+    assertEquals("a|b", linesOf("[\"a\", \"b\"]"));
+    assertEquals(
+        "total: 3|names: [a, b]",
+        linesOf("{ total = 3, names = [\"a\", \"b\"] }")
+    );
+    assertEquals("", linesOf("()"));
+}
+
+// ---------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------
 @Test
@@ -353,6 +378,21 @@ fn runScript(text: String): RunOutcome performs TestFailure =
 
 /// Runs a script and shows its value.
 fn callsValue(text: String): String performs TestFailure = show(runScript(text).value);
+
+/// Runs a script whose action is one expression and gives the user text of its value.
+fn textOf(action: String): String performs TestFailure =
+    inlineText(runScript("script t \"d\"\n\n" + action + "\n").value);
+
+/// Runs a script whose action is one expression and gives its value lines, joined by `|`.
+fn linesOf(action: String): String performs TestFailure {
+    let lines = valueLines(runScript("script t \"d\"\n\n" + action + "\n").value);
+    let mut text = "";
+    for (let line in lines) {
+        if (text.length() > 0) text = text + "|";
+        text = text + line;
+    }
+    return text;
+}
 
 /// Runs a script whose action is one match expression, and shows its value.
 fn matchValue(action: String): String performs TestFailure =

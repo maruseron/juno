@@ -22,7 +22,9 @@ import interpret.PlanChange;
 import interpret.PlanEntry;
 import interpret.RunError;
 import interpret.RunOutcome as EvalOutcome;
+import interpret.Value;
 import interpret.runSafely;
+import interpret.valueLines;
 
 import java.lang.System;
 
@@ -297,14 +299,15 @@ fn executePlan(
     }
     if (options.dryRun) {
         if (plan.size == 0) {
-            console.out("Nothing to do.");
+            showResult(outcome.value, console);
         } else {
             console.out(confirmationSummary(plan, plan.size));
             console.out("Dry run: nothing was executed.");
+            printValue(outcome.value, console);
         }
         return PipelineOutcome.Preview(name, plan);
     }
-    if (plan.size == 0) console.out("Nothing to do.");
+    if (plan.size == 0) showResult(outcome.value, console);
     if (needsConfirmation(plan) and not options.assumeYes) {
         if (not console.isInteractive()) {
             return PipelineOutcome.Halted(
@@ -342,6 +345,12 @@ fn executePlan(
             status
         );
     warn(console, record);
+    if (plan.size > 0) {
+        match (executed.failure) {
+            case Option.None() -> printValue(outcome.value, console);
+            case Option.Some(_) -> ();
+        };
+    }
     return PipelineOutcome.Finished(
         name,
         plan,
@@ -351,6 +360,19 @@ fn executePlan(
         record.recorded,
         record.warning
     );
+}
+
+/// Shows what a run with no plan gives: the value of a query, or `Nothing to do.` for a
+/// `Unit` action.
+fn showResult(value: Value, console: &Console): Unit {
+    match (value) {
+        case Value.UnitValue() -> console.out("Nothing to do.");
+        case _ -> printValue(value, console);
+    };
+}
+
+fn printValue(value: Value, console: &Console): Unit {
+    for (let line in valueLines(value)) console.out(line);
 }
 
 // ---------------------------------------------------------------------------

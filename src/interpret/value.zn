@@ -3,6 +3,8 @@ package interpret;
 import analyze.Checked;
 import analyze.Spot;
 
+import juno.host.HostRuntime;
+
 import zeron.collections.ArrayList;
 
 /// A value a script works with while it runs.
@@ -108,6 +110,110 @@ fn functionText(function: Function): String =
         case Function.Short(params, body, env) -> "<function " + params.size.toString() + ">";
         case Function.Builtin(name) -> "<step " + name + ">";
     };
+
+// ---------------------------------------------------------------------------
+// The text a script shows the user
+// ---------------------------------------------------------------------------
+/// The text form of a value, as lines for the user.
+///
+/// A `Unit` gives no line. A list gives one line per item, with each item on one line. A
+/// record gives one `field: value` line per field. Every other value gives one line of
+/// text from `inlineText`.
+public fn valueLines(value: Value): ArrayList<String> = match (value) {
+    case Value.UnitValue() -> ArrayList<String>.empty();
+    case Value.ListValue(items) -> listLines(items);
+    case Value.RecordValue(fields) -> recordLines(fields);
+    case _ -> oneLine(value);
+};
+
+fn oneLine(value: Value): ArrayList<String> {
+    let lines = ArrayList<String>.empty();
+    lines.add(inlineText(value));
+    return lines;
+}
+
+fn listLines(items: ArrayList<Value>): ArrayList<String> {
+    let lines = ArrayList<String>.empty();
+    for (let item in items) lines.add(inlineText(item));
+    return lines;
+}
+
+fn recordLines(fields: ArrayList<ValueField>): ArrayList<String> {
+    let lines = ArrayList<String>.empty();
+    for (let item in fields) lines.add(item.name + ": " + inlineText(item.value));
+    return lines;
+}
+
+/// The value as one line of text. A list is `[a, b]` and a record is `{name: a, size: 3}`.
+///
+/// A string prints as its own text, without quotes. A path prints as its path text, a
+/// time as UTC ISO text, and a duration as `2d 3h 4m 5s`.
+public fn inlineText(value: Value): String = match (value) {
+    case Value.IntValue(number) -> number.toString();
+    case Value.FloatValue(number) -> number.toString();
+    case Value.StrValue(text) -> text;
+    case Value.BoolValue(flag) -> if (flag) then "true" else "false";
+    case Value.UnitValue() -> "()";
+    case Value.PathValue(path) -> path;
+    case Value.TimeValue(millis) -> HostRuntime.formatTime(millis);
+    case Value.DurationValue(seconds) -> durationText(seconds);
+    case Value.FileValue(file) -> file.path;
+    case Value.FileKindValue(kind) -> kindText(kind);
+    case Value.FsErrorValue(message) -> "error: " + message;
+    case Value.OkValue(item) -> inlineText(item);
+    case Value.ErrValue(message) -> "error: " + message;
+    case Value.SomeValue(item) -> inlineText(item);
+    case Value.NoneValue() -> "none";
+    case Value.ListValue(items) -> "[" + inlineItems(items) + "]";
+    case Value.RecordValue(fields) -> "{" + inlineFields(fields) + "}";
+    case Value.FunctionValue(function) -> functionText(function);
+};
+
+fn inlineItems(items: ArrayList<Value>): String {
+    let mut text = "";
+    for (let item in items) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + inlineText(item);
+    }
+    return text;
+}
+
+fn inlineFields(fields: ArrayList<ValueField>): String {
+    let mut text = "";
+    for (let item in fields) {
+        if (text.length() > 0) text = text + ", ";
+        text = text + item.name + ": " + inlineText(item.value);
+    }
+    return text;
+}
+
+fn kindText(kind: String): String = if (kind == "file") then "file" else "directory";
+
+/// A duration as text: `2d 3h 4m 5s`. Zero parts are left out, and an empty duration is
+/// `0s`. A negative duration starts with `-`.
+public fn durationText(seconds: Long): String {
+    let negative = seconds < 0L;
+    let mut left = if (negative) then 0L - seconds else seconds;
+    let days = left / 86400L;
+    left = left % 86400L;
+    let hours = left / 3600L;
+    left = left % 3600L;
+    let minutes = left / 60L;
+    let rest = left % 60L;
+    let mut text = "";
+    if (days > 0L) text = text + days.toString() + "d";
+    if (hours > 0L) text = joinPart(text, hours.toString() + "h");
+    if (minutes > 0L) text = joinPart(text, minutes.toString() + "m");
+    if (rest > 0L) text = joinPart(text, rest.toString() + "s");
+    if (text.length() == 0) text = "0s";
+    if (negative) text = "-" + text;
+    return text;
+}
+
+fn joinPart(text: String, part: String): String {
+    if (text.length() == 0) return part;
+    return text + " " + part;
+}
 
 /// One plan entry as one line, without the source position.
 public fn entryText(entry: PlanEntry): String =

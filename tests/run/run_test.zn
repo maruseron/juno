@@ -406,7 +406,7 @@ public fn aNewerFormatRunsButIsNotOverwritten(): Unit performs TestFailure {
 public fn anEmptyPlanSaysNothingToDo(): Unit performs TestFailure {
     let base = rtBase("run-empty");
     let root = rtRoot(base);
-    rtAdd(base, root, "quiet", "script quiet \"Quiet\"\n\n1 + 1\n");
+    rtAdd(base, root, "quiet", "script quiet \"Quiet\"\n\n()\n");
     let console = FakeConsole.make(false, ArrayList<String>.empty());
     let outcome =
         runScript(root, "quiet", ArrayList<String>.empty(), rtOptions(false, false), console);
@@ -415,6 +415,21 @@ public fn anEmptyPlanSaysNothingToDo(): Unit performs TestFailure {
     let run = rtLastRun(rtMeta(root, "quiet"));
     assertEquals(0, run.planned);
     assertEquals(0, run.executed);
+    rtClean(base);
+}
+
+/// A query changes nothing, so it prints its value and no `Nothing to do.` line.
+@Test
+public fn aQueryPrintsItsValue(): Unit performs TestFailure {
+    let base = rtBase("run-query");
+    let root = rtRoot(base);
+    rtAdd(base, root, "query", "script query \"Query\"\n\n1 + 1\n");
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "query", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsFinished(outcome), "the query finishes");
+    assertTrue(rtSawLine(console.printed(), "2"), "it prints the value");
+    assertFalse(rtSawLine(console.printed(), "Nothing to do"), "a query is not empty work");
     rtClean(base);
 }
 

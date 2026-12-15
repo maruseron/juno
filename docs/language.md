@@ -119,8 +119,13 @@ are settled for it.
   params.
 - **Command flags.** `--yes`, `--dry-run`, and `--help` belong to the run command, not to
   a script. A script param may not use those names.
-- **Output (planned).** `run` prints a value as text. A list prints one item per line. A
-  record prints one `field: value` per line.
+- **Output.** `run` prints the value of a query as text. A scalar prints on one line, a
+  list prints one item per line, and a record prints one `field: value` per line. A
+  string prints as its text, without quotes. A path prints as its path text, a time as
+  UTC ISO text, and a duration as `2d 3h`. An `Option` prints the item or `none`; a
+  `Result` prints the item or `error: <message>`. A `Unit` action with no plan prints
+  `Nothing to do.`. A plan prints its entries and the status line; a value follows the
+  plan when the action gives one.
 - **One script is one unit.** A script cannot call another script.
 - **File name.** A script is a `<name>.juno` file. The file name is the script name.
 

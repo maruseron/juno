@@ -174,7 +174,8 @@ params, evaluate, check the plan, optionally preview or confirm, execute, record
 - Confirmation is asked only when the plan deletes, moves, or writes over an existing
   file. `--yes` skips the prompt. With no interactive terminal and no `--yes`, the run
   refuses instead of hanging. A declined prompt writes nothing.
-- An empty plan prints `Nothing to do.`, skips the prompt, and records an `ok` run.
+- An empty plan skips the prompt and records an `ok` run. It prints the value of the
+  action, or `Nothing to do.` for a `Unit` action.
 - Execution stops at the first failure and records `failed`. A stale precondition, such
   as a file that disappeared after the snapshot, is a failure, not something to skip.
 - A metadata write failure warns and keeps the run result. Concurrent runs use
