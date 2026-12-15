@@ -1,0 +1,166 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Juno",
+  "scopeName": "source.juno",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#function-calls"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.double-dash.juno",
+      "begin": "--",
+      "end": "$"
+    },
+    "strings": {
+      "name": "string.quoted.double.juno",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.unicode.juno",
+          "match": "\\\\u\\{[0-9A-Fa-f]+\\}"
+        },
+        {
+          "name": "constant.character.escape.juno",
+          "match": "\\\\[\"\\\\nrt]"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(script)(\\s+)([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.script.juno"
+            },
+            "3": {
+              "name": "entity.name.function.juno"
+            }
+          }
+        },
+        {
+          "match": "\\b(def)(\\s+)([a-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.function.juno"
+            },
+            "3": {
+              "name": "entity.name.function.juno"
+            }
+          }
+        },
+        {
+          "match": "\\b(param)(\\s+)([a-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.variable.juno"
+            },
+            "3": {
+              "name": "variable.parameter.juno"
+            }
+          }
+        },
+        {
+          "match": "\\b(let)(\\s+)([a-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.variable.juno"
+            },
+            "3": {
+              "name": "variable.other.juno"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.control.juno",
+      "match": "\\b(?:and|def|else|if|in|is|let|match|not|or|param|script|then)\\b"
+    },
+    "constants": {
+      "name": "constant.language.juno",
+      "match": "\\b(?:Err|None|Ok|Some|false|true)\\b"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.juno",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.juno",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.builtin.juno",
+          "match": "\\b(?:Bool|Duration|File|FileKind|Float|FsError|Int|List|Option|Path|Result|Str|Time|Unit)\\b"
+        },
+        {
+          "name": "entity.name.type.juno",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "name": "support.function.builtin.juno",
+      "match": "\\b(?:copy|delete|files|filter|fold|map|move|now|read|stat|write)\\b"
+    },
+    "function-calls": {
+      "name": "entity.name.function.juno",
+      "match": "\\b[a-z][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    "operators": {
+      "name": "keyword.operator.juno",
+      "match": "\\|>|->|==|!=|<=|>=|[=<>+\\-*/%\\\\:]"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.group.juno",
+          "match": "[(){}\\[\\]]"
+        },
+        {
+          "name": "punctuation.separator.juno",
+          "match": "[,.]"
+        }
+      ]
+    }
+  }
+}

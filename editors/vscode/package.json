@@ -1,0 +1,44 @@
+{
+  "name": "juno-language-support",
+  "displayName": "Juno Language Support",
+  "description": "Language support for the Juno scripting language.",
+  "version": "0.1.0",
+  "publisher": "maruseron",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/maruseron/juno.git",
+    "directory": "editors/vscode"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "juno",
+        "aliases": [
+          "Juno",
+          "juno"
+        ],
+        "extensions": [
+          ".juno"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "juno",
+        "scopeName": "source.juno",
+        "path": "./syntaxes/juno.tmLanguage.json"
+      }
+    ]
+  }
+}

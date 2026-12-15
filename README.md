@@ -81,6 +81,12 @@ The [guide](docs/guide.md) walks through the language and the concepts.
 A usage error prints one line and a hint on stderr. Data a command produces goes to
 stdout; diagnostics, warnings, and the confirmation prompt go to stderr.
 
+## Editor support
+
+[editors/vscode](editors/vscode/README.md) holds a small VS Code extension for `.juno`
+files. It adds syntax highlighting, `--` comment toggling, and bracket behavior. Try it
+from a checkout with `code --extensionDevelopmentPath=editors/vscode sample_scripts`.
+
 ## Documents
 
 - [docs/](docs/README.md) - index of all documentation.

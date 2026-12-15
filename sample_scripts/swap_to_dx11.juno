@@ -1,0 +1,15 @@
+script swap_to_dx11 "Prepend the DX11 header to the Unreal Engine Engine.ini file"
+
+param file: Path = "C:/Program Files/SilverPalaceLauncherGlobal/Silver Palace/SilverPalace/Saved/Config/WindowsClient/Engine.ini"
+
+let header = "[/Script/WindowsTargetPlatform.WindowsTargetSettings]\nDefaultGraphicsRHI=DefaultGraphicsRHI_DX11\n"
+
+match stat(file) {
+  Ok(f) -> match read(f) {
+    Ok(text) -> if text.startsWith(header) 
+      then "already has the DX11 header: " + f.path.toString() 
+      else let saved = write(f.path, header + text) in "prepended the DX11 header: " + f.path.toString(),
+    Err(e) -> "cannot read " + f.path.toString() + ": " + e.message
+  },
+  Err(e) -> "cannot open " + file.toString() + ": " + e.message
+}
