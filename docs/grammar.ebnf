@@ -61,7 +61,7 @@ blankLines = NEWLINE, { NEWLINE } ;
 topLevelDeclaration = paramDeclaration
                     | defDeclaration ;
 
-paramDeclaration = "param", IDENTIFIER, ":", type, "=", expression ;
+paramDeclaration = "param", IDENTIFIER, ":", type, [ "=", expression ] ;
 
 defDeclaration = "def", IDENTIFIER, "(", [ parameterList ], ")", "->", type, "=",
                  [ blankLines ], expression ;

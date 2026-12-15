@@ -31,6 +31,12 @@ public fn parsesTheCleanLogsHeader(): Unit performs TestFailure {
 }
 
 @Test
+public fn parsesARequiredParamWithoutADefault(): Unit performs TestFailure {
+    let script = scriptOf(parsed("script t \"d\"\nparam days: Int\n\n1\n"));
+    assertEquals("days: Int", paramsText(script.params));
+}
+
+@Test
 public fn parsesTheCleanLogsDefinition(): Unit performs TestFailure {
     let script = scriptOf(parsed(cleanLogs));
     assertEquals(
@@ -187,10 +193,16 @@ fn paramsText(params: ArrayList<ParamDecl>): String {
     let mut text = "";
     for (let item in params) {
         if (text.length() > 0) text = text + "; ";
-        text = text + item.name + ": " + typeText(item.kind) + " = " + render(item.value);
+        text = text + item.name + ": " + typeText(item.kind) + defaultText(item.value);
     }
     return text;
 }
+
+fn defaultText(value: Option<Node>): String =
+    match (value) {
+        case Option.Some(node) -> " = " + render(node);
+        case Option.None() -> "";
+    };
 
 fn defsText(defs: ArrayList<DefDecl>): String {
     let mut text = "";

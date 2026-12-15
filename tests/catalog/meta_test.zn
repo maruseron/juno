@@ -268,11 +268,12 @@ import zeron.test.assertTrue;
 
 @ Test public fn roundTripsTheLastRun(): Unit performs TestFailure {
     let run =
-        LastRun.new(true, false, false, true, true, 5, 3, 1234, RunStatus.Failed());
+        LastRun.new(true, false, false, true, true, 12, 5, 3, 1234L, RunStatus.Failed());
     let meta = withRun("clean", run);
     let encoded = encodeMeta(meta);
     assertTrue(encoded.contains("observed-reads: true\n"), "the read observation is stored");
     assertTrue(encoded.contains("observed-writes: false\n"), "false is stored explicitly");
+    assertTrue(encoded.contains("observed-read-count: 12\n"), "the read count is stored");
     assertTrue(encoded.contains("observed-planned: 5\n"), "the planned count is stored");
     assertTrue(encoded.contains("observed-executed: 3\n"), "the executed count is stored");
     assertTrue(encoded.contains("last-run: 1234\n"), "the run time is stored");
@@ -285,14 +286,15 @@ import zeron.test.assertTrue;
     assertFalse(last.moves, "moves survive");
     assertTrue(last.deletes, "deletes survive");
     assertTrue(last.time, "time survives");
+    assertEquals(12, last.readCount);
     assertEquals(5, last.planned);
     assertEquals(3, last.executed);
-    assertEquals(1234, last.ranAt);
+    assertEquals(1234L, last.ranAt);
     assertTrue(isFailedStatus(last.status), "the status survives");
 }
 
 @ Test public fn rejectsInconsistentRunRecords(): Unit performs TestFailure {
-    let run = LastRun.new(true, false, false, false, false, 5, 5, 1, RunStatus.Ok());
+    let run = LastRun.new(true, false, false, false, false, 4, 5, 5, 1L, RunStatus.Ok());
     let ok = encodeMeta(withRun("clean", run));
     assertTrue(isReadable(decodeMeta(ok, "clean")), "ok with everything executed is valid");
     assertTrue(
@@ -308,19 +310,19 @@ import zeron.test.assertTrue;
         "an observation must be true or false"
     );
     let failed =
-        LastRun.new(false, false, false, false, false, 5, 3, 1, RunStatus.Failed());
+        LastRun.new(false, false, false, false, false, 0, 5, 3, 1L, RunStatus.Failed());
     assertTrue(
         isReadable(decodeMeta(encodeMeta(withRun("clean", failed)), "clean")),
         "a partial run may fail"
     );
     let error =
-        LastRun.new(false, false, false, false, false, 5, 1, 1, RunStatus.Error());
+        LastRun.new(false, false, false, false, false, 0, 5, 1, 1L, RunStatus.Error());
     assertTrue(
         isMalformed(decodeMeta(encodeMeta(withRun("clean", error)), "clean")),
         "an error ran nothing"
     );
     let errorNone =
-        LastRun.new(false, false, false, false, false, 5, 0, 1, RunStatus.Error());
+        LastRun.new(false, false, false, false, false, 0, 5, 0, 1L, RunStatus.Error());
     assertTrue(
         isReadable(decodeMeta(encodeMeta(withRun("clean", errorNone)), "clean")),
         "an error may run nothing"
@@ -351,7 +353,7 @@ fn hashA(): ContentHash = ContentHash.new("sha256", repeatHex("a", 64));
 fn emptyParam(): MetaParam = MetaParam.new("", "", Option.None());
 
 fn emptyRun(): LastRun =
-    LastRun.new(false, false, false, false, false, 0, 0, 0, RunStatus.Error());
+    LastRun.new(false, false, false, false, false, 0, 0, 0, 0L, RunStatus.Error());
 
 fn absent(): KindFootprint =
     KindFootprint.new(EffectState.Absent(), ArrayList<String>.empty());

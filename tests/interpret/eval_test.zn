@@ -190,7 +190,7 @@ fn executeWith(script: CheckedScript, overrides: ArrayList<NamedValue>): RunOutc
 fn failedRun(message: String): RunOutcome {
     let errors = ArrayList<RunError>.empty();
     errors.add(RunError.new(message, 0, 0));
-    return RunOutcome.new(Value.UnitValue(), ArrayList<PlanEntry>.empty(), 0, errors);
+    return RunOutcome.new(Value.UnitValue(), ArrayList<PlanEntry>.empty(), 0, false, errors);
 }
 
 fn noErrors(outcome: RunOutcome): Unit performs TestFailure {

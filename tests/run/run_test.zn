@@ -1,0 +1,715 @@
+package run;
+
+import analyze.Checked;
+import analyze.CheckedDef;
+import analyze.CheckedParam;
+import analyze.CheckedScript;
+import analyze.CheckedTree;
+import analyze.Footprint;
+import analyze.Spot;
+import analyze.ValueType;
+import analyze.deleteEffect;
+import analyze.emptyFootprint;
+
+import catalog.AddOutcome;
+import catalog.LastRun;
+import catalog.MetaOutcome;
+import catalog.Metadata;
+import catalog.RecordOutcome;
+import catalog.RunStatus;
+import catalog.SourceAnalysis;
+import catalog.add;
+import catalog.analyzeSource;
+import catalog.decodeMeta;
+import catalog.entryOf;
+import catalog.load;
+import catalog.recordRun;
+import catalog.renderHash;
+import catalog.sourceHash;
+
+import interpret.PlanChange;
+import interpret.PlanEntry;
+import interpret.Value;
+
+import java.lang.System;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertContains;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+// ---------------------------------------------------------------------------
+// A console the tests control
+// ---------------------------------------------------------------------------
+class FakeConsole is Console {
+    lines: &ArrayList<String>;
+    answers: &ArrayList<String>;
+    interactive: Boolean;
+
+    private constructor new;
+
+    public constructor make(interactive: Boolean, answers: &ArrayList<String>) =
+        FakeConsole.new(ArrayList<String>.empty(), answers, interactive);
+
+    public mut print(line: String): Unit {
+        this.lines.add(line);
+    }
+
+    public mut ask(question: String): Option<String> {
+        this.lines.add(question);
+        if (this.answers.size == 0) return Option<String>.None();
+        let answer = this.answers.at(0).getOrElse("");
+        this.answers.removeAt(0);
+        return Option.Some(answer);
+    }
+
+    public isInteractive(): Boolean = this.interactive;
+
+    public printed(): &ArrayList<String> = this.lines;
+}
+
+// ---------------------------------------------------------------------------
+// Param binding
+// ---------------------------------------------------------------------------
+@Test
+public fn bindsIntsStrictly(): Unit performs TestFailure {
+    let script = rtRequiredScript();
+    assertTrue(
+        bindRejected(bindParams(script, rtArgs("--days", "abc")), "days"),
+        "junk is rejected and names the param"
+    );
+    assertTrue(
+        bindRejected(bindParams(script, rtArgs("--days", "12x")), "days"),
+        "trailing junk is rejected"
+    );
+    let negative = bindParams(script, rtArgs("--days", "-1"));
+    assertEquals(-1, rtIntValue(negative));
+    assertEquals(7, rtIntValue(bindParams(script, rtArgs("--days=7"))));
+}
+
+@Test
+public fn rejectsUnknownDuplicateAndMissingOptions(): Unit performs TestFailure {
+    let script = rtRequiredScript();
+    assertTrue(
+        bindRejected(bindParams(script, rtArgs("--weeks", "1")), "weeks"),
+        "an unknown option names the flag"
+    );
+    assertTrue(
+        bindRejected(bindParams(script, rtArgs("--days", "1", "--days", "2")), "days"),
+        "a duplicate option names the param"
+    );
+    assertTrue(
+        bindRejected(bindParams(script, ArrayList<String>.empty()), "days"),
+        "a missing required option names the param"
+    );
+}
+
+@Test
+public fn helpComesBeforeRequiredParams(): Unit performs TestFailure {
+    let outcome = bindParams(rtRequiredScript(), rtArgs("--help"));
+    assertTrue(rtShowsHelp(outcome), "--help is handled before binding");
+}
+
+@Test
+public fn boolFlagsUseTheBareFormForTrue(): Unit performs TestFailure {
+    let script = rtBoolScript();
+    assertEquals(true, rtBoolValue(bindParams(script, rtArgs("--force"))));
+    assertEquals(false, rtBoolValue(bindParams(script, rtArgs("--force=false"))));
+    assertEquals(true, rtBoolValue(bindParams(script, rtArgs("--force=true"))));
+    assertTrue(
+        rtRejected(bindParams(script, rtArgs("--force", "false"))),
+        "a bare bool flag leaves the next word as a stray argument"
+    );
+}
+
+@Test
+public fn resolvesPathsAgainstTheGivenDirectory(): Unit performs TestFailure {
+    let script = rtPathScript();
+    let first = DiskPath.from(rtBase("bind-a")).resolve("work").toString();
+    let second = DiskPath.from(rtBase("bind-b")).resolve("work").toString();
+    let boundA = bindParamsAt(script, rtArgs("--dir", "logs"), first);
+    let boundB = bindParamsAt(script, rtArgs("--dir", "logs"), second);
+    let expectedA = DiskPath.from(first).resolve("logs").normalize().toString();
+    let expectedB = DiskPath.from(second).resolve("logs").normalize().toString();
+    assertEquals(expectedA, rtPathValue(boundA));
+    assertEquals(expectedB, rtPathValue(boundB));
+    assertFalse(
+        expectedA == expectedB,
+        "the same relative path resolves under each caller directory"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Plan checks
+// ---------------------------------------------------------------------------
+@Test
+public fn aPlanThatBeatsTheAnalysisIsRefused(): Unit performs TestFailure {
+    let plan = ArrayList<PlanEntry>.empty();
+    plan.add(PlanEntry.new(Spot.new(1, 1), PlanChange.Delete("somewhere")));
+    assertTrue(
+        rtHasText(planMismatch(plan, emptyFootprint())),
+        "a delete the analysis did not predict is a mismatch"
+    );
+    let predicted = Footprint.new(
+        deleteEffect(),
+        ArrayList<String>.empty(),
+        false
+    );
+    assertFalse(
+        rtHasText(planMismatch(plan, predicted)),
+        "a predicted delete passes"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Runs
+// ---------------------------------------------------------------------------
+@Test
+public fn runsAPlanAndRecordsIt(): Unit performs TestFailure {
+    let base = rtBase("run-write");
+    let root = rtRoot(base);
+    let target = rtPosix(DiskPath.from(base).resolve("out.txt").toString());
+    let text = "script writer \"Write a file\"\n\nwrite(\"" + target + "\", \"hello\")\n";
+    rtAdd(base, root, "writer", text);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "writer", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsFinished(outcome), "the run finished: " + rtOutcomeText(outcome));
+    assertEquals("hello", rtRead(target));
+    let meta = rtMeta(root, "writer");
+    let run = rtLastRun(meta);
+    assertEquals(1, run.planned);
+    assertEquals(1, run.executed);
+    assertEquals(0, run.readCount);
+    assertTrue(rtIsOk(run.status), "the run is ok");
+    assertTrue(run.writes, "the write is observed");
+    assertFalse(run.reads, "a write alone reads nothing");
+    assertEquals(sourceHash(text), renderHash(meta.hash));
+    rtClean(base);
+}
+
+@Test
+public fn aFailedAnalysisWritesNothing(): Unit performs TestFailure {
+    let base = rtBase("run-analysis");
+    let root = rtRoot(base);
+    let target = rtPosix(DiskPath.from(base).resolve("out.txt").toString());
+    rtAdd(base, root, "broken", rtWriter("broken", target));
+    let broken = "script broken \"Broken\"\n\n1 + true\n";
+    rtWrite(DiskPath.from(root).resolve("broken.juno").toString(), broken);
+    let before = rtSnapshot(root);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "broken", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsHalted(outcome), "the run halted");
+    assertEquals(before, rtSnapshot(root));
+    assertFalse(DiskPath.from(target).exists(), "nothing ran");
+    rtClean(base);
+}
+
+@Test
+public fn dryRunWritesNothing(): Unit performs TestFailure {
+    let base = rtBase("run-dry");
+    let root = rtRoot(base);
+    let folder = DiskPath.from(base).resolve("logs").toString();
+    rtEnsure(folder);
+    let victim = DiskPath.from(folder).resolve("old.log").toString();
+    rtWrite(victim, "old");
+    rtAdd(base, root, "clean", rtDeleteScript(folder));
+    let before = rtSnapshot(root);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "clean", ArrayList<String>.empty(), rtOptions(false, true), console);
+    assertTrue(rtIsPreview(outcome), "the run is a preview");
+    assertEquals(before, rtSnapshot(root));
+    assertTrue(DiskPath.from(victim).exists(), "the dry run deleted nothing");
+    assertTrue(rtSawLine(console.printed(), "Dry run"), "the dry run says so");
+    rtClean(base);
+}
+
+@Test
+public fn aLyingMetadataStillPrompts(): Unit performs TestFailure {
+    let base = rtBase("run-lying");
+    let root = rtRoot(base);
+    let folder = DiskPath.from(base).resolve("logs").toString();
+    rtEnsure(folder);
+    let victim = DiskPath.from(folder).resolve("old.log").toString();
+    rtWrite(victim, "old");
+    rtAdd(base, root, "clean", rtDeleteScript(folder));
+    let entry = entryOf(root, "clean").getOrElse(catalog.Entry.new("clean", "", ""));
+    let lying = rtRead(entry.meta).replace("declared-deletes: unknown", "declared-deletes: none");
+    rtWrite(entry.meta, lying);
+    let answers = ArrayList<String>.empty();
+    answers.add("n");
+    let console = FakeConsole.make(true, answers);
+    let outcome =
+        runScript(root, "clean", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsDeclined(outcome), "the prompt declined the run");
+    assertTrue(rtSawLine(console.printed(), "delete"), "the plan is shown from the plan, not the meta");
+    assertTrue(DiskPath.from(victim).exists(), "nothing was deleted");
+    rtClean(base);
+}
+
+@Test
+public fn aNonInteractiveRunWithoutYesRefuses(): Unit performs TestFailure {
+    let base = rtBase("run-refuse");
+    let root = rtRoot(base);
+    let folder = DiskPath.from(base).resolve("logs").toString();
+    rtEnsure(folder);
+    let victim = DiskPath.from(folder).resolve("old.log").toString();
+    rtWrite(victim, "old");
+    rtAdd(base, root, "clean", rtDeleteScript(folder));
+    let before = rtSnapshot(root);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "clean", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsHalted(outcome), "the run refused");
+    assertEquals(before, rtSnapshot(root));
+    assertTrue(DiskPath.from(victim).exists(), "nothing was deleted");
+    rtClean(base);
+}
+
+@Test
+public fn aDeclinedPromptDoesNothing(): Unit performs TestFailure {
+    let base = rtBase("run-decline");
+    let root = rtRoot(base);
+    let folder = DiskPath.from(base).resolve("logs").toString();
+    rtEnsure(folder);
+    let victim = DiskPath.from(folder).resolve("old.log").toString();
+    rtWrite(victim, "old");
+    rtAdd(base, root, "clean", rtDeleteScript(folder));
+    let before = rtSnapshot(root);
+    let answers = ArrayList<String>.empty();
+    answers.add("no");
+    let console = FakeConsole.make(true, answers);
+    let outcome =
+        runScript(root, "clean", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsDeclined(outcome), "the prompt declined the run");
+    assertEquals(before, rtSnapshot(root));
+    assertTrue(DiskPath.from(victim).exists(), "nothing was deleted");
+    rtClean(base);
+}
+
+@Test
+public fn yesSkipsThePromptAndDeletes(): Unit performs TestFailure {
+    let base = rtBase("run-yes");
+    let root = rtRoot(base);
+    let folder = DiskPath.from(base).resolve("logs").toString();
+    rtEnsure(folder);
+    let victim = DiskPath.from(folder).resolve("old.log").toString();
+    rtWrite(victim, "old");
+    rtAdd(base, root, "clean", rtDeleteScript(folder));
+    let console = FakeConsole.make(true, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "clean", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsFinished(outcome), "the run finished");
+    assertFalse(DiskPath.from(victim).exists(), "the file was deleted");
+    let run = rtLastRun(rtMeta(root, "clean"));
+    assertEquals(1, run.executed);
+    assertTrue(run.deletes, "the delete is observed");
+    assertTrue(run.reads, "the directory listing is observed as a read");
+    assertTrue(run.readCount > 0, "the snapshot size is recorded");
+    rtClean(base);
+}
+
+@Test
+public fn aMidPlanFailureRecordsTheExecutedPrefix(): Unit performs TestFailure {
+    let base = rtBase("run-mid");
+    let root = rtRoot(base);
+    let first = rtPosix(DiskPath.from(base).resolve("first.txt").toString());
+    let missing = rtPosix(DiskPath.from(base).resolve("missing.txt").toString());
+    let dest = rtPosix(DiskPath.from(base).resolve("dest.txt").toString());
+    let text =
+        "script fails \"Fail in the middle\"\n\n"
+            + "let done = write(\"" + first + "\", \"one\") in copy(\""
+            + missing + "\", \"" + dest + "\")\n";
+    rtAdd(base, root, "fails", text);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "fails", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsFinished(outcome), "execution started and stopped");
+    assertTrue(rtRunFailed(outcome), "the outcome records the failure");
+    assertEquals("one", rtRead(first));
+    let run = rtLastRun(rtMeta(root, "fails"));
+    assertEquals(2, run.planned);
+    assertEquals(1, run.executed);
+    assertTrue(run.writes, "the completed write is observed");
+    assertTrue(rtIsFailed(run.status), "the recorded status is failed");
+    rtClean(base);
+}
+
+@Test
+public fn aHandEditedSourceRebuildsTheMetadata(): Unit performs TestFailure {
+    let base = rtBase("run-edit");
+    let root = rtRoot(base);
+    let first = rtPosix(DiskPath.from(base).resolve("first.txt").toString());
+    let second = rtPosix(DiskPath.from(base).resolve("second.txt").toString());
+    rtAdd(base, root, "writer", rtWriter("writer", first));
+    let oldScript = rtScriptOf("writer", rtWriter("writer", first));
+    let oldRun =
+        LastRun.new(false, true, false, false, false, 0, 1, 1, 1234L, RunStatus.Ok());
+    match (recordRun(root, "writer", rtWriter("writer", first), oldScript, oldRun)) {
+        case RecordOutcome.Recorded() ->();
+        case RecordOutcome.RecordFailed(problem) -> rtFail("could not seed the run: " + problem);
+    };
+    rtWrite(DiskPath.from(root).resolve("writer.juno").toString(), rtWriter("writer", second));
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "writer", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsFinished(outcome), "the edited script ran");
+    let meta = rtMeta(root, "writer");
+    assertEquals(sourceHash(rtWriter("writer", second)), renderHash(meta.hash));
+    let run = rtLastRun(meta);
+    assertFalse(run.ranAt == 1234L, "the old run belongs to other source");
+    assertTrue(rtIsOk(run.status), "the fresh run is recorded");
+    rtClean(base);
+}
+
+@Test
+public fn aNewerFormatRunsButIsNotOverwritten(): Unit performs TestFailure {
+    let base = rtBase("run-newer");
+    let root = rtRoot(base);
+    let target = rtPosix(DiskPath.from(base).resolve("out.txt").toString());
+    rtAdd(base, root, "writer", rtWriter("writer", target));
+    let entry = entryOf(root, "writer").getOrElse(catalog.Entry.new("writer", "", ""));
+    let original = rtRead(entry.meta).replace("format: 1", "format: 99");
+    rtWrite(entry.meta, original);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "writer", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsFinished(outcome), "the script ran despite the newer metadata");
+    assertEquals("hello", rtRead(target));
+    assertEquals(original, rtRead(entry.meta));
+    rtClean(base);
+}
+
+@Test
+public fn anEmptyPlanSaysNothingToDo(): Unit performs TestFailure {
+    let base = rtBase("run-empty");
+    let root = rtRoot(base);
+    rtAdd(base, root, "quiet", "script quiet \"Quiet\"\n\n1 + 1\n");
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "quiet", ArrayList<String>.empty(), rtOptions(false, false), console);
+    assertTrue(rtIsFinished(outcome), "the empty plan still finishes");
+    assertTrue(rtSawLine(console.printed(), "Nothing to do"), "it says nothing to do");
+    let run = rtLastRun(rtMeta(root, "quiet"));
+    assertEquals(0, run.planned);
+    assertEquals(0, run.executed);
+    rtClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Scripts
+// ---------------------------------------------------------------------------
+fn rtRequiredScript(): CheckedScript =
+    rtScriptOf("p", "script p \"d\"\nparam days: Int\n\n1\n");
+
+fn rtBoolScript(): CheckedScript =
+    rtScriptOf("p", "script p \"d\"\nparam force: Bool = false\n\n1\n");
+
+fn rtPathScript(): CheckedScript =
+    rtScriptOf("p", "script p \"d\"\nparam dir: Path = \".\"\n\n1\n");
+
+fn rtScriptOf(name: String, text: String): CheckedScript =
+    match (analyzeSource(name, text)) {
+        case SourceAnalysis.Analyzed(script) -> script;
+        case SourceAnalysis.SourceRejected(message, line, column) ->
+            rtScriptOfFailure(name, message, line, column);
+    };
+
+fn rtScriptOfFailure(name: String, message: String, line: Int, column: Int): CheckedScript {
+    rtFail("script " + name + " did not analyze: " + message);
+    return rtFallbackScript();
+}
+
+fn rtFallbackScript(): CheckedScript =
+    CheckedScript.new(
+        "",
+        "",
+        ArrayList<CheckedParam>.empty(),
+        ArrayList<CheckedDef>.empty(),
+        ValueType.UnitType(),
+        Checked.new(ValueType.UnitType(), CheckedTree.UnitLiteral(), Spot.new(1, 1)),
+        emptyFootprint()
+    );
+
+fn rtWriter(name: String, target: String): String =
+    "script " + name + " \"Write a file\"\n\nwrite(\"" + target + "\", \"hello\")\n";
+
+fn rtDeleteScript(folder: String): String =
+    "script clean \"Delete logs\"\n\nfiles(\"" + rtPosix(folder) + "\") |> map delete\n";
+
+fn rtOptions(assumeYes: Boolean, dryRun: Boolean): RunOptions =
+    RunOptions.new(assumeYes, dryRun);
+
+// ---------------------------------------------------------------------------
+// Outcome helpers
+// ---------------------------------------------------------------------------
+fn rtIsFinished(outcome: PipelineOutcome): Boolean =
+    match (outcome) {
+        case PipelineOutcome.Finished(name, plan, executed, failure, status, recorded, warning) ->
+            true;
+        case _ -> false;
+    };
+
+fn rtIsPreview(outcome: PipelineOutcome): Boolean =
+    match (outcome) {
+        case PipelineOutcome.Preview(name, plan) -> true;
+        case _ -> false;
+    };
+
+fn rtIsDeclined(outcome: PipelineOutcome): Boolean =
+    match (outcome) {
+        case PipelineOutcome.Declined(name, plan) -> true;
+        case _ -> false;
+    };
+
+fn rtIsHalted(outcome: PipelineOutcome): Boolean =
+    match (outcome) {
+        case PipelineOutcome.Halted(failure, recorded, warning) -> true;
+        case _ -> false;
+    };
+
+fn rtRunFailed(outcome: PipelineOutcome): Boolean =
+    match (outcome) {
+        case PipelineOutcome.Finished(name, plan, executed, failure, status, recorded, warning) ->
+            rtHasFailure(failure);
+        case _ -> false;
+    };
+
+fn rtHasFailure(failure: Option<execute.ExecError>): Boolean =
+    match (failure) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn rtOutcomeText(outcome: PipelineOutcome): String =
+    match (outcome) {
+        case PipelineOutcome.Finished(name, plan, executed, failure, status, recorded, warning) ->
+            "finished " + name.toString();
+        case PipelineOutcome.Preview(name, plan) -> "preview " + name;
+        case PipelineOutcome.Declined(name, plan) -> "declined " + name;
+        case PipelineOutcome.Halted(failure, recorded, warning) -> "halted";
+        case PipelineOutcome.Help(name) -> "help " + name;
+    };
+
+fn rtIsOk(status: RunStatus): Boolean =
+    match (status) {
+        case RunStatus.Ok() -> true;
+        case _ -> false;
+    };
+
+fn rtIsFailed(status: RunStatus): Boolean =
+    match (status) {
+        case RunStatus.Failed() -> true;
+        case _ -> false;
+    };
+
+fn rtSawLine(lines: ArrayList<String>, part: String): Boolean {
+    for (let line in lines) {
+        if (line.contains(part)) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Bind helpers
+// ---------------------------------------------------------------------------
+fn rtArgs(items: String...): ArrayList<String> {
+    let args = ArrayList<String>.empty();
+    for (let item in items) args.add(item);
+    return args;
+}
+
+fn bindRejected(outcome: BindOutcome, parameter: String): Boolean =
+    match (outcome) {
+        case BindOutcome.ArgumentRejected(name, message) -> name == parameter;
+        case _ -> false;
+    };
+
+fn rtRejected(outcome: BindOutcome): Boolean =
+    match (outcome) {
+        case BindOutcome.ArgumentRejected(name, message) -> true;
+        case _ -> false;
+    };
+
+fn rtShowsHelp(outcome: BindOutcome): Boolean =
+    match (outcome) {
+        case BindOutcome.ShowHelp() -> true;
+        case _ -> false;
+    };
+
+fn rtIntValue(outcome: BindOutcome): Int =
+    match (boundValue(outcome)) {
+        case Option.Some(Value.IntValue(number)) -> number;
+        case _ -> -999999;
+    };
+
+fn rtBoolValue(outcome: BindOutcome): Boolean =
+    match (boundValue(outcome)) {
+        case Option.Some(Value.BoolValue(flag)) -> flag;
+        case _ -> false;
+    };
+
+fn rtPathValue(outcome: BindOutcome): String =
+    match (boundValue(outcome)) {
+        case Option.Some(Value.PathValue(path)) -> path;
+        case _ -> "";
+    };
+
+fn boundValue(outcome: BindOutcome): Option<Value> =
+    match (outcome) {
+        case BindOutcome.Bound(values) -> if (values.size == 0) then Option<Value>.None() else Option.Some(values.at(0).getOrElse(interpret.NamedValue.new("", Value.UnitValue())).value);
+        case _ -> Option<Value>.None();
+    };
+
+fn rtHasText(value: Option<String>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Files and metadata
+// ---------------------------------------------------------------------------
+fn rtBase(label: String): String {
+    let base = System.getProperty("java.io.tmpdir") ?? ".";
+    let name = "juno-run-" + label + "-" + System.nanoTime().toString();
+    return DiskPath.from(base).resolve(name).toString();
+}
+
+fn rtRoot(base: String): String = DiskPath.from(base).resolve("catalog").toString();
+
+fn rtAdd(base: String, root: String, name: String, text: String): Unit {
+    let input = DiskPath.from(base).resolve("input").toString();
+    rtEnsure(input);
+    let file = DiskPath.from(input).resolve(name + ".juno").toString();
+    rtWrite(file, text);
+    match (add(root, file, false)) {
+        case AddOutcome.Added(_, _, _, _) ->();
+        case AddOutcome.Unchanged(_, _) ->();
+        case AddOutcome.Rejected(problem) -> rtFail("add rejected: " + problem);
+        case AddOutcome.AddFailed(problem) -> rtFail("add failed: " + problem);
+    };
+}
+
+fn rtMeta(root: String, name: String): Metadata {
+    let entry = entryOf(root, name).getOrElse(catalog.Entry.new(name, "", ""));
+    return match (decodeMeta(rtRead(entry.meta), name)) {
+        case MetaOutcome.Readable(meta) -> meta;
+        case MetaOutcome.Malformed(problem) -> rtMetaFailure("malformed metadata: " + problem);
+        case MetaOutcome.NewerFormat(format) -> rtMetaFailure("newer metadata format");
+    };
+}
+
+fn rtMetaFailure(problem: String): Metadata {
+    rtFail(problem);
+    return Metadata.new(
+        "",
+        catalog.ContentHash.new("sha256", ""),
+        0,
+        "",
+        ArrayList<catalog.MetaParam>.empty(),
+        catalog.Declared.new(
+            catalog.KindFootprint.new(catalog.EffectState.Absent(), ArrayList<String>.empty()),
+            catalog.KindFootprint.new(catalog.EffectState.Absent(), ArrayList<String>.empty()),
+            catalog.KindFootprint.new(catalog.EffectState.Absent(), ArrayList<String>.empty()),
+            catalog.KindFootprint.new(catalog.EffectState.Absent(), ArrayList<String>.empty()),
+            catalog.KindFootprint.new(catalog.EffectState.Absent(), ArrayList<String>.empty())
+        ),
+        Option.None()
+    );
+}
+
+fn rtLastRun(meta: Metadata): LastRun =
+    match (meta.lastRun) {
+        case Option.Some(run) -> run;
+        case Option.None() -> rtLastRunFailure();
+    };
+
+fn rtLastRunFailure(): LastRun {
+    rtFail("the metadata has no run record");
+    return LastRun.new(
+        false,
+        false,
+        false,
+        false,
+        false,
+        0,
+        0,
+        0,
+        0L,
+        RunStatus.Error()
+    );
+}
+
+fn rtPosix(path: String): String = path.replace("\\", "/");
+
+fn rtEnsure(path: String): Unit =
+    handle (DiskPath.from(path).createDirectories()) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn rtWrite(path: String, text: String): Unit =
+    handle (writeText(DiskPath.from(path), text)) with {
+        case IoFailure.cause(cause) ->();
+        case DisposeFailure ->();
+    };
+
+fn rtRead(path: String): String =
+    handle (readText(DiskPath.from(path))) with {
+        case IoFailure.cause(cause) -> "<missing>";
+    };
+
+fn rtClean(base: String): Unit {
+    let paths = rtTree(base);
+    let mut index = paths.size;
+    while (index > 0) {
+        index = index - 1;
+        let path = DiskPath.from(paths.at(index).getOrElse(""));
+        handle (path.deleteIfExists()) with {
+            case IoFailure.cause(cause) ->();
+        };
+    }
+}
+
+fn rtTree(root: String): ArrayList<String> {
+    if (not DiskPath.from(root).exists()) return ArrayList<String>.empty();
+    return handle (rtTreeUnit(root)) with {
+        case IoFailure.cause(cause) -> ArrayList<String>.empty();
+    };
+}
+
+fn rtTreeUnit(root: String): ArrayList<String> performs IoFailure {
+    let items = DiskPath.from(root).walk();
+    let paths = ArrayList<String>.empty();
+    for (let item in items) paths.add(item.toString());
+    return paths;
+}
+
+fn rtSnapshot(root: String): String {
+    let paths = rtTree(root);
+    let lines = ArrayList<String>.empty();
+    for (let path in paths) {
+        let item = DiskPath.from(path);
+        if (item.isFile()) {
+            lines.add(path + "\n" + rtRead(path));
+        } else {
+            lines.add(path + "\n<directory>");
+        }
+    }
+    lines.sort();
+    let mut text = "";
+    for (let line in lines) text = text + line + "\n";
+    return text;
+}
+
+fn rtFail(message: String): Unit = zeron.test.fail(message);

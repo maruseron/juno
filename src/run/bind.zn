@@ -1,0 +1,245 @@
+package run;
+
+import analyze.Checked;
+import analyze.CheckedParam;
+import analyze.CheckedScript;
+import analyze.ValueType;
+import analyze.show as typeShow;
+
+import interpret.NamedValue;
+import interpret.Value;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+
+// ---------------------------------------------------------------------------
+// Command-line values
+// ---------------------------------------------------------------------------
+/// The result of converting command-line flags into param values.
+///
+/// `ShowHelp` is returned before any conversion, so `--help` works even when a required
+/// param is missing. `ArgumentRejected` names the param or the stray text that could not
+/// be used.
+public type BindOutcome =
+      Bound(values: ArrayList<NamedValue>)
+    | ShowHelp
+    | ArgumentRejected(parameter: String, message: String);
+
+/// Converts `args` into values for the script's params.
+///
+/// A value flag is `--name value` or `--name=value`. A `Bool` param uses the bare
+/// `--name` for true and `--name=false` (or `--name=true`) for an explicit value. An
+/// unknown, repeated, or missing option is an error that names the param. Integer text is
+/// strict: a sign is allowed, but whitespace, junk, and overflow are not.
+public fn bindParams(script: CheckedScript, args: ArrayList<String>): BindOutcome =
+    bindParamsAt(script, args, currentDirectory());
+
+/// Binds params with relative `Path` values resolved against `base`.
+///
+/// The run command passes the process working directory, never the catalog folder: a
+/// script is meant to work on the folder the user is standing in.
+public fn bindParamsAt(
+    script: CheckedScript,
+    args: ArrayList<String>,
+    base: String
+): BindOutcome {
+    if (wantsHelp(args)) return BindOutcome.ShowHelp();
+    let given = ArrayList<String>.empty();
+    let values = ArrayList<NamedValue>.empty();
+    let mut index = 0;
+    while (index < args.size) {
+        let token = args.at(index).getOrElse("");
+        if (not token.startsWith("--")) {
+            return BindOutcome.ArgumentRejected("", "unexpected argument \"" + token + "\"");
+        }
+        let body = token.substring(2, token.length()).getOrElse("");
+        let split = body.indexOf("=");
+        let flag = if (split >= 0) then body.substring(0, split).getOrElse("") else body;
+        let inline =
+            if (split >= 0) then
+                Option.Some(body.substring(split + 1, body.length()).getOrElse(""))
+            else Option<String>.None();
+        if (flag.length() == 0) {
+            return BindOutcome.ArgumentRejected("", "unexpected argument \"" + token + "\"");
+        }
+        let found = findParam(script.params, flag);
+        if (not isSomeParam(found)) {
+            return BindOutcome.ArgumentRejected(
+                flag,
+                "unknown option --" + flag + " for script " + script.name
+            );
+        }
+        let param = found.getOrElse(emptyParam());
+        if (containsName(given, flag)) {
+            return BindOutcome.ArgumentRejected(
+                flag,
+                "option --" + flag + " was given more than once"
+            );
+        }
+        let mut text = "";
+        if (isBool(param.kind) and not isSomeText(inline)) {
+            values.add(NamedValue.new(param.name, Value.BoolValue(true)));
+            given.add(flag);
+            index = index + 1;
+            continue;
+        }
+        if (isSomeText(inline)) {
+            text = inline.getOrElse("");
+        } else {
+            if (index + 1 >= args.size) {
+                return BindOutcome.ArgumentRejected(
+                    flag,
+                    "option --" + flag + " needs a value"
+                );
+            }
+            let next = args.at(index + 1).getOrElse("");
+            if (next.startsWith("--")) {
+                return BindOutcome.ArgumentRejected(
+                    flag,
+                    "option --" + flag + " needs a value"
+                );
+            }
+            text = next;
+            index = index + 1;
+        }
+        let converted = convertValue(param.kind, text, base);
+        if (not isSomeValue(converted)) {
+            return BindOutcome.ArgumentRejected(
+                flag,
+                "option --"
+                    + flag
+                    + " needs a value of type "
+                    + typeShow(param.kind)
+                    + ", got \""
+                    + text + "\""
+            );
+        }
+        values.add(NamedValue.new(param.name, converted.getOrElse(Value.UnitValue())));
+        given.add(flag);
+        index = index + 1;
+    }
+    for (let param in script.params) {
+        if (containsName(given, param.name)) continue;
+        if (isSomeChecked(param.value)) continue;
+        return BindOutcome.ArgumentRejected(
+            param.name,
+            "missing required option --" + param.name
+        );
+    }
+    return BindOutcome.Bound(values);
+}
+
+/// A short usage line for the script, with one row per param.
+public fn usage(script: CheckedScript): String {
+    let mut text = "juno run " + script.name;
+    for (let param in script.params) {
+        text = text + " [--" + param.name + " " + typeShow(param.kind) + "]";
+    }
+    return text + "\n";
+}
+
+// ---------------------------------------------------------------------------
+// Conversion
+// ---------------------------------------------------------------------------
+fn convertValue(kind: ValueType, text: String, base: String): Option<Value> =
+    match (kind) {
+        case ValueType.IntType() -> intValue(text);
+        case ValueType.FloatType() -> floatValue(text);
+        case ValueType.StrType() -> Option.Some(Value.StrValue(text));
+        case ValueType.BoolType() -> boolValue(text);
+        case ValueType.PathType() -> Option.Some(
+            Value.PathValue(absolutePath(text, base))
+        );
+        case _ -> Option<Value>.None();
+    };
+
+fn intValue(text: String): Option<Value> {
+    let parsed: Option<Int> = text.toInt();
+    if (not hasInt(parsed)) return Option<Value>.None();
+    return Option.Some(Value.IntValue(parsed.getOrElse(0)));
+}
+
+fn floatValue(text: String): Option<Value> {
+    let parsed: Option<Float> = text.toFloat();
+    if (not hasFloat(parsed)) return Option<Value>.None();
+    return Option.Some(Value.FloatValue(parsed.getOrElse(0.0)));
+}
+
+fn hasInt(value: Option<Int>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn hasFloat(value: Option<Float>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn boolValue(text: String): Option<Value> {
+    if (text == "true") return Option.Some(Value.BoolValue(true));
+    if (text == "false") return Option.Some(Value.BoolValue(false));
+    return Option<Value>.None();
+}
+
+/// Resolves a relative path against the caller's directory, then makes it absolute.
+///
+/// The catalog root is deliberately absent here: a script always works on the folder the
+/// user ran it from.
+fn absolutePath(text: String, base: String): String {
+    let path = DiskPath.from(text);
+    if (path.isAbsolute()) return path.normalize().toString();
+    return DiskPath.from(base).resolve(text).normalize().toAbsolute().toString();
+}
+
+fn currentDirectory(): String =
+    DiskPath.from(".").toAbsolute().normalize().toString();
+
+// ---------------------------------------------------------------------------
+// Lookup
+// ---------------------------------------------------------------------------
+fn wantsHelp(args: ArrayList<String>): Boolean {
+    for (let arg in args) {
+        if (arg == "--help" or arg == "-h") return true;
+    }
+    return false;
+}
+
+fn findParam(params: ArrayList<CheckedParam>, name: String): Option<CheckedParam> {
+    for (let param in params) {
+        if (param.name == name) return Option.Some(param);
+    }
+    return Option<CheckedParam>.None();
+}
+
+fn containsName(names: ArrayList<String>, name: String): Boolean {
+    for (let item in names) if (item == name) return true;
+    return false;
+}
+
+fn isBool(kind: ValueType): Boolean =
+    match (kind) {
+        case ValueType.BoolType() -> true;
+        case _ -> false;
+    };
+
+fn isSomeParam(value: Option<CheckedParam>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn isSomeValue(value: Option<Value>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn isSomeChecked(value: Option<Checked>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn emptyParam(): CheckedParam = CheckedParam.new("", ValueType.UnitType(), Option.None());

@@ -206,7 +206,8 @@ old.
 
 ## Command line
 
-The command line is planned. The table gives the intended commands.
+The command line is planned. The run pipeline itself is implemented in `src/run/`; the
+table gives the intended commands that will call it.
 
 | Command | Job |
 | --- | --- |

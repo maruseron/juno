@@ -248,19 +248,19 @@ import zeron.test.assertTrue;
     stAdd(base, root, "hello", "Hello");
     let metaPath = DiskPath.from(root).resolve("hello.meta").toString();
     let original = stReadMeta(metaPath, "hello");
-    let run = LastRun.new(true, false, false, false, false, 1, 1, 5, RunStatus.Ok());
+    let run = LastRun.new(true, false, false, false, false, 0, 1, 1, 5L, RunStatus.Ok());
     stWriteMeta(metaPath, stMetaWith(original, 0, Option.Some(run)));
     let outcome = refresh(root);
     assertTrue(stRefreshed(outcome, "hello"), "the entry was refreshed");
     let rebuilt = stReadMeta(metaPath, "hello");
     assertEquals(analyzerVersion(), rebuilt.analyzer);
-    assertTrue(stHasRun(rebuilt, 5), "the run survives an analyzer-only change");
+    assertTrue(stHasRun(rebuilt, 5L), "the run survives an analyzer-only change");
     stWrite(DiskPath.from(root).resolve("hello.juno").toString(), stScript("hello", "Changed"));
     let second = refresh(root);
     assertTrue(stRefreshed(second, "hello"), "the edited source was refreshed");
     let after = stReadMeta(metaPath, "hello");
     assertEquals("Changed", after.description);
-    assertFalse(stHasRun(after, 5), "a hash change drops the run");
+    assertFalse(stHasRun(after, 5L), "a hash change drops the run");
     stClean(base);
 }
 
@@ -284,7 +284,7 @@ import zeron.test.assertTrue;
     let sourcePath = DiskPath.from(root).resolve("hello.juno").toString();
     let original = stReadMeta(metaPath, "hello");
     let run =
-        LastRun.new(false, false, false, false, false, 0, 0, 9, RunStatus.Error());
+        LastRun.new(false, false, false, false, false, 0, 0, 0, 9L, RunStatus.Error());
     stWriteMeta(metaPath, stMetaWith(original, 0, Option.Some(run)));
     let metaBefore = stRead(metaPath);
     let broken = "script hello \"Broken\"\n\n1 + true\n";
@@ -494,7 +494,7 @@ fn stIsNoScript(outcome: RemoveOutcome): Boolean =
 
 fn stListed(): Listed = Listed.new("", "", 0, MetaState.Fresh(), Option.None());
 
-fn stHasRun(meta: Metadata, ranAt: Int): Boolean =
+fn stHasRun(meta: Metadata, ranAt: Long): Boolean =
     match (meta.lastRun) {
         case Option.Some(run) -> run.ranAt == ranAt;
         case Option.None() -> false;

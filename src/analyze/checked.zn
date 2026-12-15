@@ -53,8 +53,8 @@ public type CheckedTree =
     | ListValue(items: ArrayList<Checked>)
     | RecordValue(fields: ArrayList<CheckedField>);
 
-/// One param of the script, with its checked default value.
-public type CheckedParam = (name: String, kind: ValueType, value: Checked);
+/// One param of the script. `value` is its checked default, or `None` when it is required.
+public type CheckedParam = (name: String, kind: ValueType, value: Option<Checked>);
 
 /// One def. `kind` is the function type of the def, `params` names its arguments in order
 /// for the interpreter, and `footprint` is what its body can do when it runs.

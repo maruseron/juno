@@ -5,6 +5,7 @@ import analyze.CheckedArg;
 import analyze.CheckedDef;
 import analyze.CheckedField;
 import analyze.CheckedLocal;
+import analyze.CheckedParam;
 import analyze.CheckedScript;
 import analyze.CheckedTree;
 import analyze.Origin;
@@ -42,6 +43,7 @@ public type RunOutcome =(
     value: Value,
     plan: ArrayList<PlanEntry>,
     reads: Int,
+    time: Boolean,
     errors: ArrayList<RunError>
 );
 
@@ -67,7 +69,7 @@ public fn run(script: CheckedScript): RunOutcome performs IoFailure, DisposeFail
 public fn runWith(script: CheckedScript, supplied: ArrayList<NamedValue>): RunOutcome
     performs IoFailure, DisposeFailure {
     let errors = ArrayList<RunError>.empty();
-    let counters = [0, 0];
+    let counters = [0, 0, 0];
     let plan = ArrayList<PlanEntry>.empty();
     let global = ArrayList<NamedValue>.empty();
     let program = Program.new(script, global);
@@ -75,12 +77,18 @@ public fn runWith(script: CheckedScript, supplied: ArrayList<NamedValue>): RunOu
         let value =
             match (suppliedValue(supplied, item.name)) {
                 case Option.Some(found) -> found;
-                case Option.None() -> evaluate(item.value, global, program, counters, plan, errors);
+                case Option.None() -> defaultValue(item, global, program, counters, plan, errors);
             };
         global.add(NamedValue.new(item.name, value));
     }
     let value = evaluate(script.action, global, program, counters, plan, errors);
-    return RunOutcome.new(value, copyPlan(plan), counters[0], copyErrors(errors));
+    return RunOutcome.new(
+        value,
+        copyPlan(plan),
+        counters[0],
+        counters[2] > 0,
+        copyErrors(errors)
+    );
 }
 
 fn suppliedValue(values: ArrayList<NamedValue>, name: String): Option<Value> {
@@ -90,11 +98,45 @@ fn suppliedValue(values: ArrayList<NamedValue>, name: String): Option<Value> {
     return Option<Value>.None();
 }
 
+/// Evaluates the default of a param, or reports that a required param has no value.
+fn defaultValue(
+    item: CheckedParam,
+    global: ArrayList<NamedValue>,
+    program: Program,
+    counters: &Array<Int>,
+    plan: &ArrayList<PlanEntry>,
+    errors: &ArrayList<RunError>
+): Value performs IoFailure, DisposeFailure =
+    match (item.value) {
+        case Option.Some(value) -> evaluate(value, global, program, counters, plan, errors);
+        case Option.None() -> missingParam(item, errors);
+    };
+
+fn missingParam(item: CheckedParam, errors: &ArrayList<RunError>): Value {
+    errors.add(RunError.new("no value for required param \"" + item.name + "\"", 0, 0));
+    return Value.UnitValue();
+}
+
 fn copyPlan(plan: ArrayList<PlanEntry>): ArrayList<PlanEntry> {
     let entries = ArrayList<PlanEntry>.empty();
     for (let item in plan) entries.add(item);
     return entries;
 }
+
+/// The outcome of a run when host failures are captured instead of raised.
+public type EvalAttempt =
+      Evaluated(outcome: RunOutcome)
+    | EvalCrashed(problem: String);
+
+/// Runs a checked script and turns a host failure into a value.
+///
+/// The run pipeline uses this so a failed read or release becomes a reported evaluation
+/// error rather than an exception that escapes the pipeline.
+public fn runSafely(script: CheckedScript, supplied: ArrayList<NamedValue>): EvalAttempt =
+    handle (EvalAttempt.Evaluated(runWith(script, supplied))) with {
+        case IoFailure.cause(cause) -> EvalAttempt.EvalCrashed(HostFiles.describe(cause));
+        case DisposeFailure -> EvalAttempt.EvalCrashed("a file could not be released");
+    };
 
 fn copyErrors(errors: ArrayList<RunError>): ArrayList<RunError> {
     let items = ArrayList<RunError>.empty();
@@ -1138,7 +1180,7 @@ fn deleteStep(values: ArrayList<Value>, node: Checked, plan: &ArrayList<PlanEntr
 }
 
 fn nowStep(values: ArrayList<Value>, node: Checked, counters: &Array<Int>): Value {
-    counters[0] = counters[0] + 1;
+    counters[2] = 1;
     return Value.TimeValue(System.currentTimeMillis());
 }
 

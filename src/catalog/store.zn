@@ -138,7 +138,14 @@ type Listing =(paths: ArrayList<DiskPath>, problem: String);
 
 /// The outcome of scanning and analyzing one source in memory. `script` is `None` when
 /// the source did not check, and the other fields carry the first problem.
-type Analysis =(script: Option<CheckedScript>, message: String, line: Int, column: Int);
+public type SourceAnalysis =
+    Analyzed(script: CheckedScript)
+    | SourceRejected(message: String, line: Int, column: Int);
+
+/// The outcome of writing a run record.
+public type RecordOutcome =
+      Recorded
+    | RecordFailed(problem: String);
 
 // ---------------------------------------------------------------------------
 // Add
@@ -165,14 +172,15 @@ public fn add(root: String, file: String, replace: Boolean): AddOutcome {
     }
     let source = normalizeSource(read.text.getOrElse(""));
     let analysis = analyzeSource(name, source);
-    if (not storeIsSome(analysis.script)) {
+    if (analysisFailed(analysis)) {
         return AddOutcome.Rejected(
-            analysis.message
+            analysisMessage(analysis)
                 + " ("
-                + analysis.line.toString() + ":" + analysis.column.toString() + ")"
+                + analysisLine(analysis).toString() + ":" + analysisColumn(analysis).toString()
+                + ")"
         );
     }
-    let script = analysis.script.getOrElse(emptyChecked());
+    let script = analysisScript(analysis);
     let entry = entryOf(root, name).getOrElse(Entry.new(name, "", ""));
     let hash = sourceHash(source);
     let mut replaced = false;
@@ -523,8 +531,15 @@ fn verifySource(root: String, name: String, findings: &ArrayList<Finding>): Unit
     let inspection = inspect(entry, source);
     addStateFinding(name, inspection.state, findings);
     let analysis = analyzeSource(name, normalizeSource(source));
-    if (not storeIsSome(analysis.script)) {
-        findings.add(Finding.AnalysisFailed(name, analysis.message, analysis.line, analysis.column));
+    if (analysisFailed(analysis)) {
+        findings.add(
+            Finding.AnalysisFailed(
+                name,
+                analysisMessage(analysis),
+                analysisLine(analysis),
+                analysisColumn(analysis)
+            )
+        );
     }
 }
 
@@ -621,11 +636,18 @@ fn refreshSource(
     let raw = read.text.getOrElse("");
     let source = normalizeSource(raw);
     let analysis = analyzeSource(name, source);
-    if (not storeIsSome(analysis.script)) {
-        findings.add(Finding.AnalysisFailed(name, analysis.message, analysis.line, analysis.column));
+    if (analysisFailed(analysis)) {
+        findings.add(
+            Finding.AnalysisFailed(
+                name,
+                analysisMessage(analysis),
+                analysisLine(analysis),
+                analysisColumn(analysis)
+            )
+        );
         return;
     }
-    let script = analysis.script.getOrElse(emptyChecked());
+    let script = analysisScript(analysis);
     let previous = inspect(entry, source);
     if (stateIsNewer(previous.state)) {
         findings.add(Finding.NewerMeta(name, stateNewerFormat(previous.state)));
@@ -674,6 +696,55 @@ fn storeWithRun(meta: Metadata, run: Option<LastRun>): Metadata =
     );
 
 // ---------------------------------------------------------------------------
+// Recording a run
+// ---------------------------------------------------------------------------
+/// Rebuilds the metadata from a fresh analysis and records one run.
+///
+/// The source is written first when normalization changes it. A newer metadata format is
+/// never overwritten. A failed metadata write leaves the source untouched, since the disk
+/// work of the run already happened.
+public fn recordRun(
+    root: String,
+    name: String,
+    rawSource: String,
+    script: CheckedScript,
+    run: LastRun
+): RecordOutcome {
+    let entryOption = entryOf(root, name);
+    if (not storeIsSome(entryOption)) return RecordOutcome.RecordFailed("invalid name " + name);
+    let entry = entryOption.getOrElse(Entry.new(name, "", ""));
+    if (DiskPath.from(entry.meta).exists()) {
+        let existing = readFile(entry.meta);
+        if (storeIsSome(existing.text)) {
+            let decoded = decodeMeta(existing.text.getOrElse(""), name);
+            if (metaIsNewer(decoded)) {
+                return RecordOutcome.RecordFailed(
+                    "metadata for "
+                        + name
+                        + " uses newer format "
+                        + metaNewerFormat(decoded).toString() + "; it was not overwritten"
+                );
+            }
+        }
+    }
+    let directoryProblem = ensureDirectory(root);
+    if (storeIsSome(directoryProblem)) {
+        return RecordOutcome.RecordFailed(problemText(directoryProblem));
+    }
+    let source = normalizeSource(rawSource);
+    if (rawSource != source) {
+        let sourceProblem = writeAtomic(root, name, "source", entry.script, source);
+        if (storeIsSome(sourceProblem)) {
+            return RecordOutcome.RecordFailed(problemText(sourceProblem));
+        }
+    }
+    let meta = storeWithRun(storeMetadataOf(name, sourceHash(source), script), Option.Some(run));
+    let metaProblem = writeMeta(root, name, entry.meta, meta);
+    if (storeIsSome(metaProblem)) return RecordOutcome.RecordFailed(problemText(metaProblem));
+    return RecordOutcome.Recorded();
+}
+
+// ---------------------------------------------------------------------------
 // Inspection
 // ---------------------------------------------------------------------------
 fn inspect(entry: Entry, source: String): Inspection {
@@ -706,7 +777,11 @@ fn inspect(entry: Entry, source: String): Inspection {
 // ---------------------------------------------------------------------------
 // Analysis
 // ---------------------------------------------------------------------------
-fn analyzeSource(name: String, source: String): Analysis {
+/// Scans, parses, and analyzes one source as the catalog entry `name`.
+///
+/// The source must already be normalized. A header that disagrees with the file stem is
+/// rejected, because the file name is the catalog name.
+public fn analyzeSource(name: String, source: String): SourceAnalysis {
     let scanned = scan(source);
     if (storeIsSome(scanned.error)) {
         let problem =
@@ -724,8 +799,11 @@ fn analyzeSource(name: String, source: String): Analysis {
     }
     let script = parsed.script.getOrElse(emptyScript());
     if (script.name != name) {
-        return badAnalysis("script name "
-            + script.name + " does not match file name " + name, 1, 1);
+        return badAnalysis(
+            "script name " + script.name + " does not match file name " + name,
+            1,
+            1
+        );
     }
     let outcome = analyze(script);
     if (storeIsSome(outcome.error)) {
@@ -733,11 +811,41 @@ fn analyzeSource(name: String, source: String): Analysis {
             outcome.error.getOrElse(analyze.AnalyzeError.new("the script did not check", 1, 1));
         return badAnalysis(problem.message, problem.line, problem.column);
     }
-    return Analysis.new(outcome.script, "", 0, 0);
+    return SourceAnalysis.Analyzed(outcome.script.getOrElse(emptyChecked()));
 }
 
-fn badAnalysis(message: String, line: Int, column: Int): Analysis =
-    Analysis.new(Option.None(), message, line, column);
+fn badAnalysis(message: String, line: Int, column: Int): SourceAnalysis =
+    SourceAnalysis.SourceRejected(message, line, column);
+
+fn analysisFailed(analysis: SourceAnalysis): Boolean =
+    match (analysis) {
+        case SourceAnalysis.SourceRejected(_, _, _) -> true;
+        case SourceAnalysis.Analyzed(_) -> false;
+    };
+
+fn analysisScript(analysis: SourceAnalysis): CheckedScript =
+    match (analysis) {
+        case SourceAnalysis.Analyzed(script) -> script;
+        case SourceAnalysis.SourceRejected(_, _, _) -> emptyChecked();
+    };
+
+fn analysisMessage(analysis: SourceAnalysis): String =
+    match (analysis) {
+        case SourceAnalysis.SourceRejected(message, _, _) -> message;
+        case SourceAnalysis.Analyzed(_) -> "";
+    };
+
+fn analysisLine(analysis: SourceAnalysis): Int =
+    match (analysis) {
+        case SourceAnalysis.SourceRejected(_, line, _) -> line;
+        case SourceAnalysis.Analyzed(_) -> 0;
+    };
+
+fn analysisColumn(analysis: SourceAnalysis): Int =
+    match (analysis) {
+        case SourceAnalysis.SourceRejected(_, _, column) -> column;
+        case SourceAnalysis.Analyzed(_) -> 0;
+    };
 
 fn metaIsNewer(outcome: MetaOutcome): Boolean =
     match (outcome) {

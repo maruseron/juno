@@ -103,8 +103,17 @@ are settled for it.
   value, and `.size` reads a field.
 - **Loops.** There is no loop statement. `map`, `filter`, and `fold` iterate. `fold` is
   the general form.
-- **Params from the command line (planned).** Each flag names a param: `--days 7` sets
-  `days`. No flag uses the default. No flag and no default is an error.
+- **Params from the command line.** Each flag names a param: `--days 7` or `--days=7`
+  sets `days`. A `Bool` param uses the bare `--name` for true and `--name=false` for
+  false. An unknown, repeated, or missing required flag is an error that names the param.
+  Integer text is strict: a sign is allowed, but overflow, whitespace, and trailing junk
+  are not. A `Path` argument resolves against the directory the user ran the command in,
+  not the catalog.
+- **Required params.** A param with no default must be supplied. A param with a default
+  may be omitted. `--help` is handled before binding, so it works with missing required
+  params.
+- **Command flags.** `--yes`, `--dry-run`, and `--help` belong to the run command, not to
+  a script. A script param may not use those names.
 - **Output (planned).** `run` prints a value as text. A list prints one item per line. A
   record prints one `field: value` per line.
 - **One script is one unit.** A script cannot call another script.

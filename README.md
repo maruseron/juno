@@ -34,23 +34,24 @@ Juno is written in Zeron.
 | Interpreter | Evaluates a checked script and builds a plan of file changes. | Implemented |
 | Executor | Runs the plan against the disk. | Implemented |
 | Host facades | Tiny Java bridge for host file facts, copy/move, hashing, and terminal detection. | Implemented |
-| Catalog | Stores, lists, inspects, and runs scripts. | Store operations implemented; command line planned |
+| Catalog | Stores, lists, inspects, and runs scripts. | Store operations and run pipeline implemented; command line planned |
 | Command line | Reads command-line arguments and dispatches catalog commands. | Planned |
 
 The planned path-conflict checks in the analyzer are not implemented yet.
 
 ## Status
 
-Working prototype. The five-stage language pipeline, the plan executor, and the catalog
-store operations are implemented and tested. The command-line front end is not built yet,
-so there is no `juno` command and `src/juno.zn` is still a placeholder entry point.
+Working prototype. The five-stage language pipeline, the plan executor, the catalog
+store operations, and the run pipeline are implemented and tested. The command-line
+front end is not built yet, so there is no `juno` command and `src/juno.zn` is still a
+placeholder entry point.
 
 ## Documents
 
 - [docs/](docs/README.md) - index of all documentation.
 - [docs/language.md](docs/language.md) - language goals, the implemented surface, and deferred scope.
 - [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the planned command line.
-- [docs/catalog.md](docs/catalog.md) - the planned catalog: how scripts are stored, found, and run.
+- [docs/catalog.md](docs/catalog.md) - the catalog: how scripts are stored, found, and run.
 
 ## Build
 

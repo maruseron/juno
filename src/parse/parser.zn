@@ -64,7 +64,9 @@ fn scriptFile(
     return Script.new(nameToken.text, descriptionToken.text, params, defs, action);
 }
 
-/// `param name: Type = value`
+/// `param name: Type` or `param name: Type = value`.
+///
+/// A param without a default is required at the command line.
 fn paramDeclaration(
     tokens: ArrayList<Token>,
     position: &Array<Int>,
@@ -75,8 +77,11 @@ fn paramDeclaration(
     let nameToken = expectName(tokens, position, errors);
     expect(tokens, position, TokenKind.Colon(), errors);
     let kind = typeExpression(tokens, position, errors);
-    expect(tokens, position, TokenKind.Equal(), errors);
-    let value = expression(tokens, position, errors);
+    let mut value = Option<Node>.None();
+    if (kindAt(tokens, position) is TokenKind.Equal) {
+        advance(tokens, position);
+        value = Option.Some(expression(tokens, position, errors));
+    }
     return ParamDecl.new(nameToken.text, kind, value, start.line, start.column);
 }
 

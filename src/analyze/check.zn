@@ -111,15 +111,7 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
     let params = ArrayList<CheckedParam>.empty();
     for (let item in script.params) {
         let kind = bindingOf(scope, item.name).kind;
-        let value = checkExpression(item.value, scope, Option.Some(kind), errors);
-        checkSame(
-            value.kind,
-            kind,
-            item.line,
-            item.column,
-            "the default of \"" + item.name + "\"",
-            errors
-        );
+        let value = checkParamDefault(item, kind, scope, errors);
         params.add(CheckedParam.new(item.name, kind, value));
     }
 
@@ -198,6 +190,37 @@ fn defBinding(item: DefDecl, errors: &ArrayList<AnalyzeError>): Binding {
         Origin.Def(item.name),
         params
     );
+}
+
+/// Checks the optional default of one param. A required param has no default to check.
+fn checkParamDefault(
+    item: ParamDecl,
+    kind: ValueType,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Option<Checked> =
+    match (item.value) {
+        case Option.Some(node) -> checkDefaultNode(item, kind, node, scope, errors);
+        case Option.None() -> Option<Checked>.None();
+    };
+
+fn checkDefaultNode(
+    item: ParamDecl,
+    kind: ValueType,
+    node: Node,
+    scope: &ArrayList<Binding>,
+    errors: &ArrayList<AnalyzeError>
+): Option<Checked> {
+    let checked = checkExpression(node, scope, Option.Some(kind), errors);
+    checkSame(
+        checked.kind,
+        kind,
+        item.line,
+        item.column,
+        "the default of \"" + item.name + "\"",
+        errors
+    );
+    return Option.Some(checked);
 }
 
 fn paramBinding(item: ParamDecl, errors: &ArrayList<AnalyzeError>): Binding {

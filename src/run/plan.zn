@@ -1,0 +1,120 @@
+package run;
+
+import analyze.Footprint;
+import analyze.Spot;
+
+import interpret.PlanChange;
+import interpret.PlanEntry;
+import interpret.entryText;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+
+/// The first plan step whose kind the fresh analysis did not predict.
+///
+/// This is defense in depth against an analyzer bug: a plan is never executed when it can
+/// do something the analyzer said the script could not do. The check uses the fresh
+/// analysis, never the advisory metadata.
+public fn planMismatch(plan: ArrayList<PlanEntry>, footprint: Footprint): Option<String> {
+    for (let entry in plan) {
+        let problem = stepMismatch(entry, footprint);
+        if (isSomeText(problem)) return problem;
+    }
+    return Option<String>.None();
+}
+
+fn stepMismatch(entry: PlanEntry, footprint: Footprint): Option<String> =
+    match (entry.change) {
+        case PlanChange.Write(path, text) -> kindProblem(
+            footprint.impact.writes,
+            "write",
+            path
+        );
+        case PlanChange.Copy(from, to) -> if (footprint.impact.reads
+            and footprint.impact.writes) then Option<String>.None() else Option.Some(
+            "the plan copies "
+                + from + " to " + to
+                + " but the analysis did not predict both a read and a write"
+        );
+        case PlanChange.Move(from, to) -> kindProblem(footprint.impact.moves, "move", from);
+        case PlanChange.Delete(path) -> kindProblem(footprint.impact.deletes, "delete", path);
+    };
+
+fn kindProblem(predicted: Boolean, kind: String, path: String): Option<String> {
+    if (predicted) return Option<String>.None();
+    return Option.Some(
+        "the plan asks to " + kind + " " + path + " but the analysis predicted no " + kind
+    );
+}
+
+/// True when the plan contains a step worth asking about: a delete, a move, or a write
+/// that would replace an existing file.
+public fn needsConfirmation(plan: ArrayList<PlanEntry>): Boolean {
+    for (let entry in plan) {
+        if (stepNeedsConfirmation(entry)) return true;
+    }
+    return false;
+}
+
+fn stepNeedsConfirmation(entry: PlanEntry): Boolean =
+    match (entry.change) {
+        case PlanChange.Delete(path) -> true;
+        case PlanChange.Move(from, to) -> true;
+        case PlanChange.Write(path, text) -> DiskPath.from(path).exists();
+        case PlanChange.Copy(from, to) -> false;
+    };
+
+/// A short summary of the plan: counts per kind, the first `limit` steps, and how many
+/// were left out.
+public fn confirmationSummary(plan: ArrayList<PlanEntry>, limit: Int): String {
+    let mut writes = 0;
+    let mut moves = 0;
+    let mut deletes = 0;
+    let mut copies = 0;
+    for (let entry in plan) {
+        match (entry.change) {
+            case PlanChange.Write(path, text) -> writes = writes + 1;
+            case PlanChange.Move(from, to) -> moves = moves + 1;
+            case PlanChange.Delete(path) -> deletes = deletes + 1;
+            case PlanChange.Copy(from, to) -> copies = copies + 1;
+        };
+    }
+    let lines = ArrayList<String>.empty();
+    lines.add("This plan will:");
+    if (deletes > 0) lines.add("  delete " + deletes.toString() + " file(s)");
+    if (moves > 0) lines.add("  move " + moves.toString() + " file(s)");
+    if (writes > 0) lines.add("  write " + writes.toString() + " file(s)");
+    if (copies > 0) lines.add("  copy " + copies.toString() + " file(s)");
+    let shown = if (plan.size < limit) then plan.size else limit;
+    let mut index = 0;
+    while (index < shown) {
+        let entry = plan.at(index).getOrElse(PlanEntry.new(Spot.new(0, 0), PlanChange.Delete("")));
+        lines.add("  " + entryText(entry));
+        index = index + 1;
+    }
+    if (plan.size > shown) {
+        lines.add("  and " + (plan.size - shown).toString() + " more");
+    }
+    return joinLines(lines);
+}
+
+/// True for `y`, `Y`, `yes`, or `YES`. Anything else declines.
+public fn affirmative(answer: String): Boolean {
+    let text = answer.trim().toLowerCase();
+    return text == "y" or text == "yes";
+}
+
+fn joinLines(lines: ArrayList<String>): String {
+    let mut text = "";
+    for (let line in lines) {
+        if (text.length() > 0) text = text + "\n";
+        text = text + line;
+    }
+    return text;
+}
+
+fn isSomeText(value: Option<String>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };

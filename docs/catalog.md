@@ -5,10 +5,12 @@ is not only an interpreter.
 
 ## Status
 
-The name and path rules, source normalization, metadata model, and catalog store
-operations are implemented in `src/catalog/` and tested. The store exposes `add`, `load`,
-`list`, `show`, `remove`, `verify`, and `refresh`. The command-line front end is still
-planned, so `src/juno.zn` is a placeholder and there is no `juno` command yet.
+The name and path rules, source normalization, metadata model, catalog store operations,
+and the run pipeline are implemented in `src/catalog/` and `src/run/` and tested. The
+store exposes `add`, `load`, `list`, `show`, `remove`, `verify`, and `refresh`; the run
+pipeline loads, checks, binds params, evaluates, confirms, executes, and records one run.
+The command-line front end is still planned, so `src/juno.zn` is a placeholder and there
+is no `juno` command yet.
 
 ## Jobs
 
@@ -86,6 +88,7 @@ observed-writes: true|false
 observed-moves: true|false
 observed-deletes: true|false
 observed-time: true|false
+observed-read-count: <non-negative integer>
 observed-planned: <non-negative integer>
 observed-executed: <non-negative integer>
 last-run: <milliseconds since the Unix epoch>
@@ -132,8 +135,11 @@ kind `unknown`, rather than attributing a path to the wrong kind. Time has no pa
 
 Before the first run, every `observed-*` and `last-*` key is omitted. Absence means never
 run; it does not mean zeros. Once present, all of them are present together or the file
-is malformed. The store reads, preserves, and drops run records, but the planned `run`
-command is the only writer of a new record.
+is malformed. The run pipeline writes a new record after execution. It writes nothing
+for a dry run, a declined confirmation, a usage error, or an analysis failure.
+
+`observed-read-count` is the size of the evaluation snapshot: how many snapshot reads the
+interpreter performed. A clock read is `observed-time`, not a snapshot read.
 
 `observed-planned` is the number of plan entries the interpreter produced.
 `observed-executed` is how many the executor completed. The executor stops at the first
@@ -148,6 +154,29 @@ failure, so one number cannot describe both.
 
 `last-run` uses the same millisecond clock as Juno's `now()`. A dry run and a declined
 confirmation write no run record at all.
+
+### Run pipeline
+
+`runScript` runs one catalog entry in this order: load, analyze the current source, bind
+params, evaluate, check the plan, optionally preview or confirm, execute, record.
+
+- The source on disk is authoritative. A hash mismatch rebuilds the metadata at record
+  time and drops the old observed run. A newer metadata format is not overwritten; the
+  script still runs and the run record is skipped.
+- A failed analysis stops before anything runs and writes nothing.
+- `--help` is answered before params are bound, so it works when a required param is
+  missing.
+- The plan is checked against the fresh analysis. A plan step the analysis did not
+  predict is refused as an analyzer bug; metadata is never the authority.
+- `--dry-run` prints the plan and stops. It does not prompt, execute, or record.
+- Confirmation is asked only when the plan deletes, moves, or writes over an existing
+  file. `--yes` skips the prompt. With no interactive terminal and no `--yes`, the run
+  refuses instead of hanging. A declined prompt writes nothing.
+- An empty plan prints `Nothing to do.`, skips the prompt, and records an `ok` run.
+- Execution stops at the first failure and records `failed`. A stale precondition, such
+  as a file that disappeared after the snapshot, is a failure, not something to skip.
+- A metadata write failure warns and keeps the run result. Concurrent runs use
+  temp-and-rename, so the last writer wins.
 
 ### Encoding rules
 

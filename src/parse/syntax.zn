@@ -62,7 +62,9 @@ public type FieldValue = (name: String, value: Node);
 
 public type Param = (name: String, kind: TypeRef);
 
-public type ParamDecl = (name: String, kind: TypeRef, value: Node, line: Int, column: Int);
+/// One script param. `value` is the default, or `None` when the param is required.
+public type ParamDecl =
+    (name: String, kind: TypeRef, value: Option<Node>, line: Int, column: Int);
 
 public type DefDecl =
     (name: String, params: ArrayList<Param>, result: TypeRef, body: Node, line: Int, column: Int);

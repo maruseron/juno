@@ -1,0 +1,36 @@
+package run;
+
+import juno.host.HostRuntime;
+
+import zeron.io.println;
+import zeron.io.prompt;
+
+/// The terminal surface the run pipeline needs.
+///
+/// The pipeline never touches the terminal directly, so a test can answer prompts and
+/// inspect what the user would have seen.
+public contract Console {
+    /// Writes one line for the user.
+    mut print(line: String): Unit;
+    /// Asks one question and returns the answer, or `None` when no answer was read.
+    mut ask(question: String): Option<String>;
+    /// True when the attached terminal can answer a prompt.
+    isInteractive(): Boolean;
+}
+
+/// The real console: standard output, standard input, and the host's terminal check.
+public class TerminalConsole is Console {
+    private constructor new;
+
+    public constructor terminal() = TerminalConsole.new();
+
+    public mut print(line: String): Unit = println(line);
+
+    public mut ask(question: String): Option<String> {
+        let answer = prompt(question);
+        if (answer == null) return Option<String>.None();
+        return Option.Some(answer);
+    }
+
+    public isInteractive(): Boolean = HostRuntime.interactive();
+}

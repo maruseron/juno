@@ -1,0 +1,440 @@
+package run;
+
+import analyze.CheckedScript;
+
+import catalog.LastRun;
+import catalog.LoadOutcome;
+import catalog.MetaState;
+import catalog.RecordOutcome;
+import catalog.RunStatus;
+import catalog.SourceAnalysis;
+import catalog.analyzeSource;
+import catalog.load;
+import catalog.normalizeSource;
+import catalog.recordRun;
+
+import execute.ExecError;
+import execute.execute as runPlan;
+
+import interpret.EvalAttempt;
+import interpret.NamedValue;
+import interpret.PlanChange;
+import interpret.PlanEntry;
+import interpret.RunError;
+import interpret.RunOutcome as EvalOutcome;
+import interpret.runSafely;
+
+import java.lang.System;
+
+import zeron.collections.ArrayList;
+
+// ---------------------------------------------------------------------------
+// Options and outcomes
+// ---------------------------------------------------------------------------
+/// What the caller allowed this run to do.
+public type RunOptions =(assumeYes: Boolean, dryRun: Boolean);
+
+/// How a run stopped before any step executed.
+public type RunFailure =
+      NoSuchScript(name: String)
+    | SourceUnreadable(name: String, problem: String)
+    | SourceRejected(
+    name: String,
+    message: String,
+    line: Int,
+    column: Int
+)
+    | UsageRejected(name: String, parameter: String, message: String)
+    | EvaluationFailed(name: String, message: String, line: Int, column: Int)
+    | PlanUnsafe(name: String, message: String)
+    | ConfirmationRefused(name: String, message: String);
+
+/// What `runScript` did.
+///
+/// `Finished` always means execution started (possibly with an empty plan). `Preview` is a
+/// dry run, `Declined` is a refused prompt, and `Halted` is a stop before execution.
+public type PipelineOutcome =
+      Finished(
+    name: String,
+    plan: ArrayList<PlanEntry>,
+    executed: ArrayList<PlanEntry>,
+    failure: Option<ExecError>,
+    status: RunStatus,
+    recorded: Boolean,
+    warning: Option<String>
+)
+    | Preview(name: String, plan: ArrayList<PlanEntry>)
+    | Declined(name: String, plan: ArrayList<PlanEntry>)
+    | Halted(failure: RunFailure, recorded: Boolean, warning: Option<String>)
+    | Help(name: String);
+
+/// What happened when the metadata was written after a run.
+type RecordResult =(recorded: Boolean, warning: Option<String>);
+
+// ---------------------------------------------------------------------------
+// The pipeline
+// ---------------------------------------------------------------------------
+/// Runs one catalog script: load, analyze, bind, evaluate, check, preview, confirm,
+/// execute, record.
+///
+/// The fresh analysis is the only authority for the plan check. A dry run and a declined
+/// prompt write nothing. An analysis failure writes nothing. Once execution starts, a
+/// failure stops the plan and is recorded as `failed`.
+public fn runScript(
+    root: String,
+    name: String,
+    args: ArrayList<String>,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    let loaded = load(root, name);
+    return match (loaded) {
+        case LoadOutcome.NoSuchScript(missing) -> PipelineOutcome.Halted(
+            RunFailure.NoSuchScript(missing),
+            false,
+            Option<String>.None()
+        );
+        case LoadOutcome.LoadFailed(failed, problem) -> PipelineOutcome.Halted(
+            RunFailure.SourceUnreadable(failed, problem),
+            false,
+            Option<String>.None()
+        );
+        case LoadOutcome.Loaded(found, rawSource, state, meta) -> runLoaded(
+            root,
+            found,
+            rawSource,
+            state,
+            args,
+            options,
+            console
+        );
+    };
+}
+
+fn runLoaded(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    args: ArrayList<String>,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    let source = normalizeSource(rawSource);
+    let analysis = analyzeSource(name, source);
+    return match (analysis) {
+        case SourceAnalysis.SourceRejected(message, line, column) -> PipelineOutcome.Halted(
+            RunFailure.SourceRejected(name, message, line, column),
+            false,
+            Option<String>.None()
+        );
+        case SourceAnalysis.Analyzed(script) -> runChecked(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            args,
+            options,
+            console
+        );
+    };
+}
+
+fn runChecked(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    args: ArrayList<String>,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    let bound = bindParams(script, args);
+    return match (bound) {
+        case BindOutcome.ShowHelp() -> PipelineOutcome.Help(name);
+        case BindOutcome.ArgumentRejected(parameter, message) -> PipelineOutcome.Halted(
+            RunFailure.UsageRejected(name, parameter, message),
+            false,
+            Option<String>.None()
+        );
+        case BindOutcome.Bound(values) -> evaluateAndContinue(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            values,
+            options,
+            console
+        );
+    };
+}
+
+fn evaluateAndContinue(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    values: ArrayList<NamedValue>,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    let evaluated = runSafely(script, values);
+    return match (evaluated) {
+        case EvalAttempt.EvalCrashed(problem) -> evaluationCrashed(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            problem,
+            console
+        );
+        case EvalAttempt.Evaluated(outcome) -> evaluationFinished(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            outcome,
+            options,
+            console
+        );
+    };
+}
+
+fn evaluationCrashed(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    problem: String,
+    console: &Console
+): PipelineOutcome {
+    let record =
+        recordOutcome(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            ArrayList<PlanEntry>.empty(),
+            ArrayList<PlanEntry>.empty(),
+            0,
+            false,
+            RunStatus.Error()
+        );
+    warn(console, record);
+    return PipelineOutcome.Halted(
+        RunFailure.EvaluationFailed(name, problem, 0, 0),
+        record.recorded,
+        record.warning
+    );
+}
+
+fn evaluationFinished(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    outcome: EvalOutcome,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    if (outcome.errors.size > 0) {
+        let first =
+            outcome.errors.at(0).getOrElse(RunError.new("evaluation failed", 0, 0));
+        let record =
+            recordOutcome(
+                root,
+                name,
+                rawSource,
+                state,
+                script,
+                outcome.plan,
+                ArrayList<PlanEntry>.empty(),
+                outcome.reads,
+                outcome.time,
+                RunStatus.Error()
+            );
+        warn(console, record);
+        return PipelineOutcome.Halted(
+            RunFailure.EvaluationFailed(name, first.message, first.line, first.column),
+            record.recorded,
+            record.warning
+        );
+    }
+    return executePlan(root, name, rawSource, state, script, outcome, options, console);
+}
+
+fn executePlan(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    outcome: EvalOutcome,
+    options: RunOptions,
+    console: &Console
+): PipelineOutcome {
+    let plan = outcome.plan;
+    let mismatch = planMismatch(plan, script.footprint);
+    if (isSomeText(mismatch)) {
+        return PipelineOutcome.Halted(
+            RunFailure.PlanUnsafe(name, mismatch.getOrElse("")),
+            false,
+            Option<String>.None()
+        );
+    }
+    if (options.dryRun) {
+        if (plan.size == 0) {
+            console.print("Nothing to do.");
+        } else {
+            console.print(confirmationSummary(plan, plan.size));
+            console.print("Dry run: nothing was executed.");
+        }
+        return PipelineOutcome.Preview(name, plan);
+    }
+    if (plan.size == 0) console.print("Nothing to do.");
+    if (needsConfirmation(plan) and not options.assumeYes) {
+        if (not console.isInteractive()) {
+            return PipelineOutcome.Halted(
+                RunFailure.ConfirmationRefused(
+                    name,
+                    "this plan changes files; run with --yes when no terminal can confirm it"
+                ),
+                false,
+                Option<String>.None()
+            );
+        }
+        console.print(confirmationSummary(plan, 5));
+        let answer = console.ask("Run this plan? [y/N] ");
+        if (not affirmative(answer.getOrElse(""))) {
+            return PipelineOutcome.Declined(name, plan);
+        }
+    }
+    let executed = runPlan(plan);
+    let status =
+        match (executed.failure) {
+            case Option.Some(_) -> RunStatus.Failed();
+            case Option.None() -> RunStatus.Ok();
+        };
+    let record =
+        recordOutcome(
+            root,
+            name,
+            rawSource,
+            state,
+            script,
+            plan,
+            executed.ran,
+            outcome.reads,
+            outcome.time,
+            status
+        );
+    warn(console, record);
+    return PipelineOutcome.Finished(
+        name,
+        plan,
+        executed.ran,
+        executed.failure,
+        status,
+        record.recorded,
+        record.warning
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Evaluation and recording
+// ---------------------------------------------------------------------------
+fn recordOutcome(
+    root: String,
+    name: String,
+    rawSource: String,
+    state: MetaState,
+    script: CheckedScript,
+    plan: ArrayList<PlanEntry>,
+    executed: ArrayList<PlanEntry>,
+    reads: Int,
+    time: Boolean,
+    status: RunStatus
+): RecordResult {
+    if (stateIsNewer(state)) return RecordResult.new(false, Option<String>.None());
+    let run =
+        LastRun.new(
+            reads > 0,
+            executedHas(executed, PlanKind.Write()),
+            executedHas(executed, PlanKind.Move()),
+            executedHas(executed, PlanKind.Delete()),
+            time,
+            reads,
+            plan.size,
+            executed.size,
+            System.currentTimeMillis(),
+            status
+        );
+    return match (recordRun(root, name, rawSource, script, run)) {
+        case RecordOutcome.Recorded() -> RecordResult.new(true, Option<String>.None());
+        case RecordOutcome.RecordFailed(problem) -> RecordResult.new(
+            false,
+            Option.Some("could not record the run: " + problem)
+        );
+    };
+}
+
+/// The plan kinds that matter for an observed flag.
+type PlanKind =
+      Write
+    | Move
+    | Delete;
+
+fn executedHas(executed: ArrayList<PlanEntry>, kind: PlanKind): Boolean {
+    for (let entry in executed) {
+        let matched =
+            match (entry.change) {
+                case PlanChange.Write(path, text) -> isWrite(kind);
+                case PlanChange.Copy(from, to) -> isWrite(kind);
+                case PlanChange.Move(from, to) -> isMove(kind);
+                case PlanChange.Delete(path) -> isDelete(kind);
+            };
+        if (matched) return true;
+    }
+    return false;
+}
+
+fn isWrite(kind: PlanKind): Boolean =
+    match (kind) {
+        case PlanKind.Write() -> true;
+        case _ -> false;
+    };
+
+fn isMove(kind: PlanKind): Boolean =
+    match (kind) {
+        case PlanKind.Move() -> true;
+        case _ -> false;
+    };
+
+fn isDelete(kind: PlanKind): Boolean =
+    match (kind) {
+        case PlanKind.Delete() -> true;
+        case _ -> false;
+    };
+
+fn stateIsNewer(state: MetaState): Boolean =
+    match (state) {
+        case MetaState.FromNewerFormat(_) -> true;
+        case _ -> false;
+    };
+
+fn warn(console: &Console, record: RecordResult): Unit =
+    match (record.warning) {
+        case Option.Some(message) -> console.print("warning: " + message);
+        case Option.None() ->();
+    };
+
+

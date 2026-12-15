@@ -102,7 +102,13 @@ public fn scriptFootprint(
 ): Footprint {
     let mut summary = emptyFootprint();
     for (let item in params) {
-        summary = mergeFootprints(summary, footprintOf(item.value, table));
+        match (item.value) {
+            case Option.Some(value) -> summary = mergeFootprints(
+                summary,
+                footprintOf(value, table)
+            );
+            case Option.None() ->();
+        };
     }
     return mergeFootprints(summary, footprintOf(action, table));
 }
