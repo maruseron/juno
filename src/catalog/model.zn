@@ -35,8 +35,21 @@ public fn validateName(name: String): Option<String> {
         index = index + 1;
     }
     if (isReservedName(name)) return Option.Some("name is reserved by Windows");
+    if (isCommandName(name)) return Option.Some("name is a command");
     return Option.None();
 }
+
+/// Words the command line uses for its own commands. A script may not take one, so a
+/// future `juno <name> args` form never has to guess between a command and a script.
+fn isCommandName(name: String): Boolean =
+    name == "add"
+        or name == "list"
+        or name == "show"
+        or name == "remove"
+        or name == "verify"
+        or name == "refresh"
+        or name == "run"
+        or name == "help";
 
 fn isLowerLetter(code: Int): Boolean = code >= 97 and code <= 122;
 

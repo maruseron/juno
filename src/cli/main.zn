@@ -1,0 +1,68 @@
+package cli;
+
+import java.lang.System;
+
+import run.Console;
+
+import zeron.collections.ArrayList;
+import zeron.env.lookup;
+import zeron.fs.Path as DiskPath;
+
+/// Resolves the catalog root once, before dispatch.
+///
+/// Precedence: the `--root` flag, then `JUNO_HOME`, then `<user home>/.juno`. A relative
+/// choice is made absolute against the current directory. Tests pass the three inputs,
+/// so nothing here reads the real environment unless the caller asks it to.
+public fn resolveRoot(
+    flag: Option<String>,
+    junoHome: Option<String>,
+    userHome: String
+): String =
+    match (flag) {
+        case Option.Some(value) -> absoluteRoot(value);
+        case Option.None() -> match (junoHome) {
+            case Option.Some(value) -> if (value.length() == 0) then defaultRoot(userHome) else absoluteRoot(
+                value
+            );
+            case Option.None() -> defaultRoot(userHome);
+        };
+    };
+
+fn defaultRoot(userHome: String): String {
+    if (userHome.length() == 0) return absoluteRoot(".juno");
+    return absoluteRoot(DiskPath.from(userHome).resolve(".juno").toString());
+}
+
+fn absoluteRoot(value: String): String {
+    let path = DiskPath.from(value);
+    if (path.isAbsolute()) return path.normalize().toString();
+    return DiskPath.from(".").toAbsolute().resolve(value).normalize().toString();
+}
+
+/// Parses the arguments, resolves the root, dispatches, and returns the process status.
+public fn cliMain(args: ArrayList<String>, console: &Console): Int {
+    let outcome = outcomeFor(parseArguments(args), console);
+    return exitFor(outcome);
+}
+
+fn outcomeFor(parsed: ParseOutcome, console: &Console): Outcome =
+    match (parsed) {
+        case ParseOutcome.Parsed(invocation) -> dispatchInvocation(invocation, console);
+        case ParseOutcome.ParseRejected(problem, topic) -> reportUsage(problem, topic, console);
+    };
+
+fn dispatchInvocation(invocation: Invocation, console: &Console): Outcome {
+    let root =
+        resolveRoot(
+            invocation.global.root,
+            lookup("JUNO_HOME"),
+            userHome()
+        );
+    return dispatch(invocation, Env.EnvAt(root), console);
+}
+
+fn userHome(): String {
+    let value = System.getProperty("user.home");
+    if (value == null) return ".";
+    return value;
+}

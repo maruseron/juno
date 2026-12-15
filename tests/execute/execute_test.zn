@@ -21,7 +21,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Running a plan
 // ---------------------------------------------------------------------------
-@ Test public fn runsEveryStepInOrder(): Unit performs TestFailure {
+@Test
+public fn runsEveryStepInOrder(): Unit performs TestFailure {
     let dir = scratchDirectory("order");
     createDirectory(dir);
     let a = pathIn(dir, "a.txt");
@@ -43,7 +44,8 @@ import zeron.test.assertTrue;
     removePath(dir);
 }
 
-@ Test public fn stopsAtTheFirstFailure(): Unit performs TestFailure {
+@Test
+public fn stopsAtTheFirstFailure(): Unit performs TestFailure {
     let dir = scratchDirectory("stop");
     createDirectory(dir);
     let a = pathIn(dir, "a.txt");
@@ -63,7 +65,8 @@ import zeron.test.assertTrue;
     removePath(dir);
 }
 
-@ Test public fn reportsAHostFailureAtItsSpot(): Unit performs TestFailure {
+@Test
+public fn reportsAHostFailureAtItsSpot(): Unit performs TestFailure {
     let dir = scratchDirectory("host");
     createDirectory(dir);
     let missingFolder = pathIn(dir, "gone");

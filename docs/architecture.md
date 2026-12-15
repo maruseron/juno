@@ -1,8 +1,7 @@
 # Architecture
 
-One program holds every part of Juno. The program has five implemented stages. The
-catalog metadata model and its store operations sit on top of them and are implemented;
-the command line is planned.
+One program holds every part of Juno. The program has five stages, the catalog metadata
+model and its store operations, and a thin command line on top.
 
 ## The pipeline
 
@@ -198,31 +197,62 @@ footprint for the script and one for each def.
 
 | Footprint | Source | Use |
 | --- | --- | --- |
-| Declared | The analyzer, before a run | The warning that planned `list` and `show` display. |
-| Observed (planned) | The last run: the plan entries and the read log | The facts. |
+| Declared | The analyzer, before a run | The warning that `list` and `show` display. |
+| Observed | The last run: the plan entries and the read log | The facts. `show` displays them. |
 
 The declared footprint can be partial. Observed tracking, when it lands, will be exact but
 old.
 
 ## Command line
 
-The command line is planned. The run pipeline itself is implemented in `src/run/`; the
-table gives the intended commands that will call it.
+The command line is a thin shell. `src/cli/parse.zn` turns the arguments into an
+`Invocation` and never touches the disk. `src/cli/dispatch.zn` runs one command and
+returns an `Outcome`, and `exitFor` maps it to a process status. `src/juno.zn` only reads
+the arguments and calls `cliMain`.
 
 | Command | Job |
 | --- | --- |
-| `juno list` | Show the registered scripts, with their effect badges. |
-| `juno show <name>` | Print one script: header, typed signature, both footprints, source. |
+| `juno list` | Show the registered scripts, with their effect badges and metadata state. |
+| `juno show <name>` | Print one script: description, state, line count, params, declared and observed footprints, source. |
 | `juno run <name> [args]` | Run a registered script. |
-| `juno run <name> [args] --dry-run` | Print the plan and change nothing. |
-| `juno run <name> [args] --yes` | Run without the confirmation prompt. |
+| `juno run --dry-run <name> [args]` | Print the plan and change nothing. |
+| `juno run --yes <name> [args]` | Run without the confirmation prompt. |
 | `juno add <path>` | Check and register a script. The same content is a no-op; `--replace` accepts a change. |
-| `juno check <path>` | Scan, parse, and analyze a script without running it. |
-| `juno verify` | Return findings for every registered script without writing. |
+| `juno verify` | Report findings for every registered script without writing. |
 | `juno refresh` | Rebuild catalog metadata from the current sources. |
-| `juno remove <name>` | Unregister a script and move its source and metadata to `.removed/`. |
+| `juno remove <name>` | Move a script's source and metadata to `.removed/`. |
+| `juno help [command]` | Show general help or one command's help. |
+
+Rules:
+
+- Juno's flags come before a script name. Everything after the name belongs to the
+  script. `juno run --dry-run clean_logs --days 7` passes `--days 7` to the script.
+- `--` ends Juno flag parsing for the current command.
+- `--help` before a name shows the command's help. `juno run <name> --help` shows the
+  script's help: its params and defaults.
+- The root comes from `--root`, then `JUNO_HOME`, then `~/.juno`. It is resolved once,
+  before dispatch. A missing root is an empty catalog: read-only commands report nothing
+  and create nothing, and `add` creates the root when it needs it.
+- A script name may not equal a command name. That keeps a future `juno <name> args`
+  form from having to guess.
+- stdout carries the data a command produces. stderr carries diagnostics, warnings, and
+  the confirmation prompt.
+- A metadata problem shows on the row: `(stale)` or `(meta newer)`. `add` and `refresh`
+  rebuild metadata, so `(meta rebuilt)` is a state those commands report.
+
+Exit statuses are frozen:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, including `--dry-run`, "nothing to do", and `help` |
+| 1 | Run failed: the executor stopped partway |
+| 2 | Usage error: a bad flag, a bad param value, an unknown command |
+| 3 | Script rejected: an analysis or evaluation error |
+| 4 | Refused: no terminal to confirm, a declined prompt, a plan that the analysis did not predict |
+| 5 | Catalog error: not found, a name collision, an invalid name, `verify` findings |
 
 `juno run <name>@<hash>` waits for stored versions and is not part of the first slice.
+`juno check <path>` waits too; `juno add` runs the check and reports its result.
 
 See [catalog.md](catalog.md) for what the commands read and write.
 
@@ -230,7 +260,7 @@ See [catalog.md](catalog.md) for what the commands read and write.
 
 ```text
 src/
-  juno.zn            entry point (placeholder until the command line lands)
+  juno.zn            entry point: reads the arguments, calls cliMain
   scan/              scanner
   parse/             parser and syntax tree
   analyze/           names, types, and effects
@@ -238,6 +268,8 @@ src/
   execute/           plan executor
   juno/host/         Zeron declarations for the Java facades
   catalog/           names and paths, source hashing, metadata, and store operations
+  run/               param binding, the run pipeline, the console, and the plan check
+  cli/               command parsing, dispatch, output, and the process status
 docs/                design documents
 ```
 
@@ -249,7 +281,7 @@ Items marked planned are not implemented yet.
 
 | Question | Decision |
 | --- | --- |
-| Entry point (planned) | `main` reads the command word, then calls one function for each command. |
+| Entry point | `main` reads the arguments and calls `cliMain`, which parses, dispatches, and returns the status. |
 | Built-ins | A fixed set of steps that belongs to the language. The analyzer knows each signature and each effect. A script cannot add a new built-in step. |
 | Script cache | None. Juno checks a script on each run. A short script is cheap to check. |
 | Recursion | 128 nested calls, then an error. |

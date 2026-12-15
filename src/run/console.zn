@@ -1,33 +1,42 @@
 package run;
 
+import java.lang.System;
+
 import juno.host.HostRuntime;
 
 import zeron.io.println;
-import zeron.io.prompt;
+import zeron.io.readln;
 
-/// The terminal surface the run pipeline needs.
+/// The terminal surface the run pipeline and command line need.
 ///
-/// The pipeline never touches the terminal directly, so a test can answer prompts and
-/// inspect what the user would have seen.
+/// Data the user asked for goes to `out`; diagnostics, warnings, and prompts go to `err`.
+/// A test supplies its own console, so it can capture both streams and answer prompts.
 public contract Console {
-    /// Writes one line for the user.
-    mut print(line: String): Unit;
-    /// Asks one question and returns the answer, or `None` when no answer was read.
+    /// Writes one line of command data.
+    mut out(line: String): Unit;
+    /// Writes one diagnostic or prompt line.
+    mut err(line: String): Unit;
+    /// Asks one question on the error stream and returns the answer, or `None`.
     mut ask(question: String): Option<String>;
     /// True when the attached terminal can answer a prompt.
     isInteractive(): Boolean;
 }
 
-/// The real console: standard output, standard input, and the host's terminal check.
+/// The real console: standard output, standard error, and the host's terminal check.
 public class TerminalConsole is Console {
     private constructor new;
 
     public constructor terminal() = TerminalConsole.new();
 
-    public mut print(line: String): Unit = println(line);
+    public mut out(line: String): Unit = println(line);
+
+    public mut err(line: String): Unit {
+        System.err?.println(line);
+    }
 
     public mut ask(question: String): Option<String> {
-        let answer = prompt(question);
+        System.err?.print(question);
+        let answer = readln();
         if (answer == null) return Option<String>.None();
         return Option.Some(answer);
     }

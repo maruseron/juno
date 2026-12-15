@@ -9,8 +9,7 @@ The name and path rules, source normalization, metadata model, catalog store ope
 and the run pipeline are implemented in `src/catalog/` and `src/run/` and tested. The
 store exposes `add`, `load`, `list`, `show`, `remove`, `verify`, and `refresh`; the run
 pipeline loads, checks, binds params, evaluates, confirms, executes, and records one run.
-The command-line front end is still planned, so `src/juno.zn` is a placeholder and there
-is no `juno` command yet.
+The command-line front end is in `src/cli/` and calls these operations.
 
 ## Jobs
 
@@ -241,8 +240,8 @@ already solves.
 
 ## Store operations
 
-These operations are implemented. The command-line front end that will call them is
-planned.
+These operations are implemented in `src/catalog/store.zn`. The commands in `src/cli/`
+call them.
 
 | Operation | What it does |
 | --- | --- |
@@ -254,8 +253,9 @@ planned.
 | `refresh` | Rebuilds metadata from the current source, deletes orphan metadata, and reports what it could not do. This is the only operation that blesses hand edits. |
 | `remove <name>` | Moves the source and metadata into `.removed/` with a numeric suffix. Never deletes a script and never overwrites an earlier removed file. |
 
-The planned commands add `run <name>`, `run --dry-run`, `check <path>`, and the argument
-parsing around these operations.
+The commands also offer `run <name>`, `run --dry-run`, `run --yes`, and `help`. `check`
+waits: `add` runs the check and reports its result. See [architecture.md](architecture.md)
+for the command-line rules and exit statuses.
 
 `add` and `refresh` analyze the source, because the language can change under a stored
 script. Analysis is cheap.

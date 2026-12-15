@@ -16,7 +16,8 @@ import zeron.test.assertEquals;
 import zeron.test.assertFalse;
 import zeron.test.assertTrue;
 
-@ Test public fn hashesTextWithSha256(): Unit performs TestFailure {
+@Test
+public fn hashesTextWithSha256(): Unit performs TestFailure {
     assertEquals(
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         HostRuntime.sha256("")
@@ -28,7 +29,8 @@ import zeron.test.assertTrue;
     assertEquals(64, HostRuntime.sha256("hello").length());
 }
 
-@ Test public fn copiesAndMovesOverAnExistingFile(): Unit performs TestFailure {
+@Test
+public fn copiesAndMovesOverAnExistingFile(): Unit performs TestFailure {
     let dir = scratchDirectory("replace");
     createDirectory(dir);
     let first = Path.from(dir).resolve("first.txt").toString();

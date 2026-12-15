@@ -7,7 +7,8 @@ import zeron.test.assertEquals;
 import zeron.test.assertFalse;
 import zeron.test.assertTrue;
 
-@ Test public fn roundTripsTheMetadata(): Unit performs TestFailure {
+@Test
+public fn roundTripsTheMetadata(): Unit performs TestFailure {
     let paths = ArrayList<String>.empty();
     paths.add("catalog/report.txt");
     let params = ArrayList<MetaParam>.empty();
@@ -70,7 +71,8 @@ import zeron.test.assertTrue;
     assertFalse(hasValue(decoded.lastRun), "no run record means never run");
 }
 
-@ Test public fn escapesAndPreservesValueText(): Unit performs TestFailure {
+@Test
+public fn escapesAndPreservesValueText(): Unit performs TestFailure {
     let value = " leading and trailing  \n colon: back\\slash \r tab\t end ";
     let escaped = escapeValue(value);
     assertEquals(
@@ -88,7 +90,8 @@ import zeron.test.assertTrue;
     assertEquals(" two: spaces ", decoded.description, "only one space after the colon is stripped");
 }
 
-@ Test public fn decodesWindowsLineEndingsAndByteOrderMark(): Unit performs TestFailure {
+@Test
+public fn decodesWindowsLineEndingsAndByteOrderMark(): Unit performs TestFailure {
     let meta = baseMeta("clean");
     let encoded = encodeMeta(meta);
     let windows = "\u{FEFF}" + encoded.replace("\n", "\r\n");
@@ -97,7 +100,8 @@ import zeron.test.assertTrue;
     assertEquals("clean", metadataOf(outcome).getOrElse(baseMeta("broken")).name);
 }
 
-@ Test public fn requiresDeclaredKeysAndRejectsDuplicates(): Unit performs TestFailure {
+@Test
+public fn requiresDeclaredKeysAndRejectsDuplicates(): Unit performs TestFailure {
     let encoded = encodeMeta(baseMeta("clean"));
     assertTrue(
         isMalformed(decodeMeta(encoded.replace("declared-time: none\n", ""), "clean")),
@@ -139,7 +143,8 @@ import zeron.test.assertTrue;
     );
 }
 
-@ Test public fn distinguishesNewerFormats(): Unit performs TestFailure {
+@Test
+public fn distinguishesNewerFormats(): Unit performs TestFailure {
     let encoded = encodeMeta(baseMeta("clean"));
     let newer = decodeMeta(encoded.replace("format: 1\n", "format: 2\n"), "clean");
     assertFalse(isReadable(newer), "a newer format is not readable");
@@ -151,7 +156,8 @@ import zeron.test.assertTrue;
     );
 }
 
-@ Test public fn readsOldHashSchemesWithoutTreatingThemAsCurrent(): Unit performs TestFailure {
+@Test
+public fn readsOldHashSchemesWithoutTreatingThemAsCurrent(): Unit performs TestFailure {
     let encoded = encodeMeta(baseMeta("clean"));
     let old =
         decodeMeta(encoded.replace("sha256:" + repeatHex("a", 64), "blake3:abc"), "clean");
@@ -162,7 +168,8 @@ import zeron.test.assertTrue;
     assertFalse(matchesSource(hash, ""), "an old scheme never matches the source");
 }
 
-@ Test public fn validatesParams(): Unit performs TestFailure {
+@Test
+public fn validatesParams(): Unit performs TestFailure {
     let meta =
         Metadata.new(
             "clean",
@@ -201,7 +208,8 @@ import zeron.test.assertTrue;
     assertEquals("other", decoded.params.at(1).getOrElse(emptyParam()).name);
 }
 
-@ Test public fn validatesDeclaredFootprints(): Unit performs TestFailure {
+@Test
+public fn validatesDeclaredFootprints(): Unit performs TestFailure {
     let reads = ArrayList<String>.empty();
     reads.add("one.txt");
     reads.add("two.txt");
@@ -266,7 +274,8 @@ import zeron.test.assertTrue;
     assertEquals("first", ordered.declared.reads.paths.at(1).getOrElse(""));
 }
 
-@ Test public fn roundTripsTheLastRun(): Unit performs TestFailure {
+@Test
+public fn roundTripsTheLastRun(): Unit performs TestFailure {
     let run =
         LastRun.new(true, false, false, true, true, 12, 5, 3, 1234L, RunStatus.Failed());
     let meta = withRun("clean", run);
@@ -293,7 +302,8 @@ import zeron.test.assertTrue;
     assertTrue(isFailedStatus(last.status), "the status survives");
 }
 
-@ Test public fn rejectsInconsistentRunRecords(): Unit performs TestFailure {
+@Test
+public fn rejectsInconsistentRunRecords(): Unit performs TestFailure {
     let run = LastRun.new(true, false, false, false, false, 4, 5, 5, 1L, RunStatus.Ok());
     let ok = encodeMeta(withRun("clean", run));
     assertTrue(isReadable(decodeMeta(ok, "clean")), "ok with everything executed is valid");

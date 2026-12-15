@@ -1,0 +1,414 @@
+package cli;
+
+import catalog.AddOutcome;
+import catalog.RefreshOutcome;
+import catalog.RemoveOutcome;
+import catalog.ShowOutcome;
+import catalog.SourceAnalysis;
+import catalog.add;
+import catalog.analyzeSource;
+import catalog.list;
+import catalog.normalizeSource;
+import catalog.refresh;
+import catalog.remove;
+import catalog.show;
+import catalog.validateName;
+import catalog.verify;
+
+import juno.host.HostFiles;
+
+import run.Console;
+import run.PipelineOutcome;
+import run.RunFailure;
+import run.RunOptions;
+import run.runScript;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.resource.DisposeFailure;
+
+/// Everything a command needs besides its arguments and console. The catalog root was
+/// resolved once by the caller, so a test can point `dispatch` at a temporary directory.
+public type Env = EnvAt(root: String);
+
+public fn envRoot(env: Env): String =
+    match (env) {
+        case EnvAt(root) -> root;
+    };
+
+/// The category of a finished command. `exitFor` turns it into a process status.
+public type Outcome =
+      Succeeded
+    | RunFailed
+    | UsageFailed
+    | ScriptRejected
+    | Refused
+    | CatalogFailed;
+
+/// The frozen exit statuses.
+public fn exitFor(outcome: Outcome): Int =
+    match (outcome) {
+        case Outcome.Succeeded() -> 0;
+        case Outcome.RunFailed() -> 1;
+        case Outcome.UsageFailed() -> 2;
+        case Outcome.ScriptRejected() -> 3;
+        case Outcome.Refused() -> 4;
+        case Outcome.CatalogFailed() -> 5;
+    };
+
+/// Runs one parsed command against the catalog. The command prints what it produces and
+/// returns the category its exit status comes from.
+public fn dispatch(invocation: Invocation, env: Env, console: &Console): Outcome =
+    match (invocation.command) {
+        case Command.AddScript(path, replace) -> dispatchAdd(env, path, replace, console);
+        case Command.ListScripts() -> dispatchList(env, console);
+        case Command.ShowScript(name) -> dispatchShow(env, name, console);
+        case Command.RemoveScript(name) -> dispatchRemove(env, name, console);
+        case Command.VerifyCatalog() -> dispatchVerify(env, console);
+        case Command.RefreshCatalog() -> dispatchRefresh(env, console);
+        case Command.RunScript(options, name, args) ->
+            dispatchRun(env, options, name, args, console);
+        case Command.Help(topic) -> dispatchHelp(topic, console);
+    };
+
+// ---------------------------------------------------------------------------
+// Add
+// ---------------------------------------------------------------------------
+fn dispatchAdd(env: Env, path: String, replace: Boolean, console: &Console): Outcome {
+    let name = nameOfPath(path);
+    let nameProblem = validateName(name);
+    if (isSomeText(nameProblem)) {
+        return catalogError(nameProblem.getOrElse(""), console);
+    }
+    return match (add(envRoot(env), path, replace)) {
+        case AddOutcome.Added(found, hash, replaced, state) -> addedOutcome(
+            found,
+            replaced,
+            state,
+            console
+        );
+        case AddOutcome.Unchanged(found, hash) -> unchangedOutcome(found, console);
+        case AddOutcome.Rejected(problem) -> rejectedAdd(name, path, problem, console);
+        case AddOutcome.AddFailed(problem) -> catalogError(problem, console);
+    };
+}
+
+fn addedOutcome(
+    name: String,
+    replaced: Boolean,
+    state: catalog.MetaState,
+    console: &Console
+): Outcome {
+    if (replaced) {
+        console.out("replaced " + name + " " + stateLabel(state));
+    } else {
+        console.out("added " + name);
+    }
+    return Outcome.Succeeded();
+}
+
+fn unchangedOutcome(name: String, console: &Console): Outcome {
+    console.out("unchanged " + name);
+    return Outcome.Succeeded();
+}
+
+fn rejectedAdd(
+    name: String,
+    path: String,
+    problem: String,
+    console: &Console
+): Outcome {
+    if (sourceRejects(name, path)) {
+        console.err(problem);
+        return Outcome.ScriptRejected();
+    }
+    return catalogError(problem, console);
+}
+
+fn sourceRejects(name: String, path: String): Boolean =
+    handle (sourceRejectsUnit(name, path)) with {
+        case IoFailure.cause(cause) -> false;
+        case DisposeFailure -> false;
+    };
+
+fn sourceRejectsUnit(name: String, path: String): Boolean
+    performs IoFailure, DisposeFailure {
+    let text = readText(DiskPath.from(path));
+    let analysis = analyzeSource(name, normalizeSource(text));
+    return match (analysis) {
+        case SourceAnalysis.Analyzed(_) -> false;
+        case SourceAnalysis.SourceRejected(_, _, _) -> true;
+    };
+}
+
+fn nameOfPath(path: String): String {
+    let file = HostFiles.name(path);
+    let dot = file.lastIndexOf(".");
+    if (dot > 0) return file.substring(0, dot).getOrElse(file);
+    return file;
+}
+
+// ---------------------------------------------------------------------------
+// Read-only commands
+// ---------------------------------------------------------------------------
+fn dispatchList(env: Env, console: &Console): Outcome {
+    let listed = list(envRoot(env));
+    let width = listWidth(listed.entries);
+    for (let entry in listed.entries) console.out(listLine(entry, width));
+    for (let problem in listed.problems) console.err(problem);
+    return Outcome.Succeeded();
+}
+
+fn dispatchShow(env: Env, name: String, console: &Console): Outcome =
+    match (show(envRoot(env), name)) {
+        case ShowOutcome.Shown(found, source, state, meta, description, lines) -> showOutcome(
+            found,
+            source,
+            state,
+            meta,
+            description,
+            lines,
+            console
+        );
+        case ShowOutcome.NoSuchScript(missing) -> catalogError(
+            "no such script: " + missing,
+            console
+        );
+        case ShowOutcome.ShowFailed(failed, problem) -> catalogError(
+            "cannot read " + failed + ": " + problem,
+            console
+        );
+    };
+
+fn showOutcome(
+    name: String,
+    source: String,
+    state: catalog.MetaState,
+    meta: Option<catalog.Metadata>,
+    description: String,
+    lines: Int,
+    console: &Console
+): Outcome {
+    for (let line in showLines(name, source, state, meta, description, lines)) {
+        console.out(line);
+    }
+    return Outcome.Succeeded();
+}
+
+fn dispatchRemove(env: Env, name: String, console: &Console): Outcome =
+    match (remove(envRoot(env), name)) {
+        case RemoveOutcome.Removed(found, source, meta) -> removedOutcome(found, console);
+        case RemoveOutcome.NoSuchScript(missing) -> catalogError(
+            "no such script: " + missing,
+            console
+        );
+        case RemoveOutcome.RemoveFailed(failed, problem) -> catalogError(
+            "could not remove " + failed + ": " + problem,
+            console
+        );
+    };
+
+fn removedOutcome(name: String, console: &Console): Outcome {
+    console.out("removed " + name);
+    return Outcome.Succeeded();
+}
+
+fn dispatchVerify(env: Env, console: &Console): Outcome {
+    let findings = verify(envRoot(env));
+    for (let finding in findings) console.err(findingText(finding));
+    if (findings.size == 0) return Outcome.Succeeded();
+    return Outcome.CatalogFailed();
+}
+
+fn dispatchRefresh(env: Env, console: &Console): Outcome {
+    let result = refresh(envRoot(env));
+    for (let name in result.rewritten) console.out("rebuilt " + name);
+    for (let name in result.deleted) console.out("deleted " + name);
+    for (let finding in result.findings) console.err(findingText(finding));
+    if (result.findings.size == 0) return Outcome.Succeeded();
+    return Outcome.CatalogFailed();
+}
+
+// ---------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------
+fn dispatchRun(
+    env: Env,
+    options: RunOptions,
+    name: String,
+    args: ArrayList<String>,
+    console: &Console
+): Outcome =
+    match (runScript(envRoot(env), name, args, options, console)) {
+        case PipelineOutcome.Finished(found, plan, executed, failure, status, recorded, warning) ->
+            runFinished(found, executed, failure, console);
+        case PipelineOutcome.Preview(found, plan) -> Outcome.Succeeded();
+        case PipelineOutcome.Declined(found, plan) -> runDeclined(found, console);
+        case PipelineOutcome.Halted(failure, recorded, warning) -> haltedOutcome(
+            failure,
+            console
+        );
+        case PipelineOutcome.Help(found, source, description) -> runHelp(
+            found,
+            source,
+            description,
+            console
+        );
+    };
+
+fn runFinished(
+    name: String,
+    executed: ArrayList<interpret.PlanEntry>,
+    failure: Option<execute.ExecError>,
+    console: &Console
+): Outcome =
+    match (failure) {
+        case Option.Some(problem) -> runFailedOutcome(name, problem, console);
+        case Option.None() -> runOkOutcome(name, executed, console);
+    };
+
+fn runOkOutcome(
+    name: String,
+    executed: ArrayList<interpret.PlanEntry>,
+    console: &Console
+): Outcome {
+    console.out(name + ": ok (" + executed.size.toString() + " step(s))");
+    return Outcome.Succeeded();
+}
+
+fn runFailedOutcome(
+    name: String,
+    problem: execute.ExecError,
+    console: &Console
+): Outcome {
+    console.err(
+        name
+            + ": failed: " + problem.message
+            + " (" + problem.line.toString() + ":" + problem.column.toString() + ")"
+    );
+    return Outcome.RunFailed();
+}
+
+fn runDeclined(name: String, console: &Console): Outcome {
+    console.err(name + ": run cancelled");
+    return Outcome.Refused();
+}
+
+fn runHelp(
+    name: String,
+    source: String,
+    description: String,
+    console: &Console
+): Outcome {
+    for (let line in scriptHelpLines(name, description, source)) console.out(line);
+    return Outcome.Succeeded();
+}
+
+fn haltedOutcome(failure: RunFailure, console: &Console): Outcome =
+    match (failure) {
+        case RunFailure.NoSuchScript(name) -> catalogError("no such script: " + name, console);
+        case RunFailure.SourceUnreadable(name, problem) -> catalogError(
+            "cannot read " + name + ": " + problem,
+            console
+        );
+        case RunFailure.SourceRejected(name, message, line, column) -> rejectedOutcome(
+            name,
+            message,
+            line,
+            column,
+            console
+        );
+        case RunFailure.UsageRejected(name, parameter, message) -> reportUsage(
+            message,
+            Option.Some("run"),
+            console
+        );
+        case RunFailure.EvaluationFailed(name, message, line, column) -> rejectedOutcome(
+            name,
+            message,
+            line,
+            column,
+            console
+        );
+        case RunFailure.PlanUnsafe(name, message) -> refusedOutcome(name, message, console);
+        case RunFailure.ConfirmationRefused(name, message) -> refusedOutcome(
+            name,
+            message,
+            console
+        );
+    };
+
+fn rejectedOutcome(
+    name: String,
+    message: String,
+    line: Int,
+    column: Int,
+    console: &Console
+): Outcome {
+    console.err(
+        name + ": " + message + " (" + line.toString() + ":" + column.toString() + ")"
+    );
+    return Outcome.ScriptRejected();
+}
+
+fn refusedOutcome(name: String, message: String, console: &Console): Outcome {
+    console.err(name + ": refused: " + message);
+    return Outcome.Refused();
+}
+
+// ---------------------------------------------------------------------------
+// Help and errors
+// ---------------------------------------------------------------------------
+fn dispatchHelp(topic: Option<String>, console: &Console): Outcome =
+    match (topic) {
+        case Option.None() -> printGeneralHelp(console);
+        case Option.Some(name) -> printCommandHelp(name, console);
+    };
+
+fn printGeneralHelp(console: &Console): Outcome {
+    for (let line in generalHelp()) console.out(line);
+    return Outcome.Succeeded();
+}
+
+fn printCommandHelp(topic: String, console: &Console): Outcome {
+    let lines = commandHelp(topic);
+    if (not isSomeLines(lines)) {
+        return reportUsage(
+            "unknown help topic \"" + topic + "\"",
+            Option<String>.None(),
+            console
+        );
+    }
+    for (let line in lines.getOrElse(ArrayList<String>.empty())) console.out(line);
+    return Outcome.Succeeded();
+}
+
+/// Prints a usage problem and the hint that names the most specific help page.
+public fn reportUsage(
+    problem: String,
+    topic: Option<String>,
+    console: &Console
+): Outcome {
+    console.err(problem);
+    console.err(usageHint(topic));
+    return Outcome.UsageFailed();
+}
+
+fn usageHint(topic: Option<String>): String =
+    match (topic) {
+        case Option.Some(name) -> "try 'juno help " + name + "'";
+        case Option.None() -> "try 'juno help'";
+    };
+
+fn catalogError(problem: String, console: &Console): Outcome {
+    console.err(problem);
+    return Outcome.CatalogFailed();
+}
+
+fn isSomeLines(value: Option<ArrayList<String>>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };

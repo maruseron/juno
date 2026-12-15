@@ -50,21 +50,31 @@ import zeron.test.assertTrue;
 // A console the tests control
 // ---------------------------------------------------------------------------
 class FakeConsole is Console {
-    lines: &ArrayList<String>;
+    outLines: &ArrayList<String>;
+    errLines: &ArrayList<String>;
     answers: &ArrayList<String>;
     interactive: Boolean;
 
     private constructor new;
 
     public constructor make(interactive: Boolean, answers: &ArrayList<String>) =
-        FakeConsole.new(ArrayList<String>.empty(), answers, interactive);
+        FakeConsole.new(
+            ArrayList<String>.empty(),
+            ArrayList<String>.empty(),
+            answers,
+            interactive
+        );
 
-    public mut print(line: String): Unit {
-        this.lines.add(line);
+    public mut out(line: String): Unit {
+        this.outLines.add(line);
+    }
+
+    public mut err(line: String): Unit {
+        this.errLines.add(line);
     }
 
     public mut ask(question: String): Option<String> {
-        this.lines.add(question);
+        this.errLines.add(question);
         if (this.answers.size == 0) return Option<String>.None();
         let answer = this.answers.at(0).getOrElse("");
         this.answers.removeAt(0);
@@ -73,7 +83,9 @@ class FakeConsole is Console {
 
     public isInteractive(): Boolean = this.interactive;
 
-    public printed(): &ArrayList<String> = this.lines;
+    public printed(): &ArrayList<String> = this.outLines;
+
+    public errors(): &ArrayList<String> = this.errLines;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +264,7 @@ public fn aLyingMetadataStillPrompts(): Unit performs TestFailure {
     let outcome =
         runScript(root, "clean", ArrayList<String>.empty(), rtOptions(false, false), console);
     assertTrue(rtIsDeclined(outcome), "the prompt declined the run");
-    assertTrue(rtSawLine(console.printed(), "delete"), "the plan is shown from the plan, not the meta");
+    assertTrue(rtSawLine(console.errors(), "delete"), "the plan is shown from the plan, not the meta");
     assertTrue(DiskPath.from(victim).exists(), "nothing was deleted");
     rtClean(base);
 }
@@ -498,7 +510,7 @@ fn rtOutcomeText(outcome: PipelineOutcome): String =
         case PipelineOutcome.Preview(name, plan) -> "preview " + name;
         case PipelineOutcome.Declined(name, plan) -> "declined " + name;
         case PipelineOutcome.Halted(failure, recorded, warning) -> "halted";
-        case PipelineOutcome.Help(name) -> "help " + name;
+        case PipelineOutcome.Help(name, source, description) -> "help " + name;
     };
 
 fn rtIsOk(status: RunStatus): Boolean =

@@ -1,2 +1,9 @@
-fn main() {
-}
+import cli.cliMain;
+
+import run.TerminalConsole;
+
+import zeron.collections.ArrayList;
+
+/// The program entry point: turn the host arguments into a command and return its status.
+fn main(args: Array<String>): Int =
+    cliMain(ArrayList<String>.fromArray(args), TerminalConsole.terminal());

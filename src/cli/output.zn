@@ -1,0 +1,357 @@
+package cli;
+
+import analyze.CheckedScript;
+
+import catalog.Declared;
+import catalog.EffectState;
+import catalog.Finding;
+import catalog.KindFootprint;
+import catalog.LastRun;
+import catalog.Listed;
+import catalog.Metadata;
+import catalog.MetaState;
+import catalog.Reason;
+import catalog.RunStatus;
+
+import parse.ParamDecl;
+import parse.Script;
+import parse.parse;
+import scan.ScanError;
+import scan.scan;
+
+import zeron.collections.ArrayList;
+
+// ---------------------------------------------------------------------------
+// State and badges
+// ---------------------------------------------------------------------------
+/// A short state label for a list row.
+public fn stateLabel(state: MetaState): String =
+    match (state) {
+        case MetaState.Fresh() -> "";
+        case MetaState.Rebuilt(reason) -> "(meta rebuilt)";
+        case MetaState.Stale(reason) -> "(stale)";
+        case MetaState.FromNewerFormat(format) -> "(meta newer)";
+    };
+
+/// A longer state line for `show`.
+public fn stateDetail(state: MetaState): String =
+    match (state) {
+        case MetaState.Fresh() -> "fresh";
+        case MetaState.Rebuilt(reason) -> "meta rebuilt: " + reasonText(reason);
+        case MetaState.Stale(reason) -> "stale: " + reasonText(reason);
+        case MetaState.FromNewerFormat(format) ->
+            "meta newer format " + format.toString();
+    };
+
+fn reasonText(reason: Reason): String =
+    match (reason) {
+        case Reason.Missing() -> "metadata missing";
+        case Reason.Malformed(problem) -> "metadata malformed: " + problem;
+        case Reason.HashMismatch() -> "source changed";
+        case Reason.AnalyzerChanged(stored, current) ->
+            "analyzer changed from " + stored.toString() + " to " + current.toString();
+        case Reason.Unreadable(problem) -> "metadata unreadable: " + problem;
+    };
+
+fn badge(kind: String, state: EffectState): String =
+    match (state) {
+        case EffectState.Absent() -> "";
+        case EffectState.Known() -> "[" + kind + "]";
+        case EffectState.Unknown() -> "[" + kind + "]";
+    };
+
+fn footprintBadges(declared: Declared): ArrayList<String> {
+    let items = ArrayList<String>.empty();
+    addBadge(items, badge("reads", declared.reads.state));
+    addBadge(items, badge("writes", declared.writes.state));
+    addBadge(items, badge("moves", declared.moves.state));
+    addBadge(items, badge("deletes", declared.deletes.state));
+    addBadge(items, badge("time", declared.time.state));
+    return items;
+}
+
+fn declaredBadges(meta: Option<Metadata>): String =
+    match (meta) {
+        case Option.Some(found) -> joinSpaced(footprintBadges(found.declared));
+        case Option.None() -> "";
+    };
+
+fn runBadges(run: LastRun): ArrayList<String> {
+    let items = ArrayList<String>.empty();
+    if (run.reads) items.add("[reads]");
+    if (run.writes) items.add("[writes]");
+    if (run.moves) items.add("[moves]");
+    if (run.deletes) items.add("[deletes]");
+    if (run.time) items.add("[time]");
+    return items;
+}
+
+fn observedText(meta: Option<Metadata>): String =
+    match (meta) {
+        case Option.None() -> "none";
+        case Option.Some(found) -> observedOf(found.lastRun);
+    };
+
+fn observedOf(runOption: Option<LastRun>): String =
+    match (runOption) {
+        case Option.None() -> "none";
+        case Option.Some(run) -> observedRunText(run);
+    };
+
+fn observedRunText(run: LastRun): String {
+    let badges = joinSpaced(runBadges(run));
+    let counts =
+        "planned "
+            + run.planned.toString()
+            + ", executed " + run.executed.toString()
+            + ", " + statusText(run.status);
+    if (badges.length() == 0) return counts;
+    return badges + "  " + counts;
+}
+
+fn statusText(status: RunStatus): String =
+    match (status) {
+        case RunStatus.Ok() -> "ok";
+        case RunStatus.Failed() -> "failed";
+        case RunStatus.Error() -> "error";
+    };
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+/// The name column width: at least twelve characters, one space wider than the longest
+/// name. A list row keeps a fixed order: name, declared badges, state, description.
+public fn listWidth(entries: ArrayList<Listed>): Int {
+    let mut longest = 0;
+    for (let entry in entries) {
+        if (entry.name.length() > longest) longest = entry.name.length();
+    }
+    let width = longest + 2;
+    if (width < 12) return 12;
+    return width;
+}
+
+public fn listLine(entry: Listed, width: Int): String {
+    let name = padEnd(entry.name, width);
+    let declared = declaredBadges(entry.meta);
+    let state = stateLabel(entry.state);
+    let mut middle = declared;
+    if (state.length() > 0) {
+        if (middle.length() > 0) middle = middle + " ";
+        middle = middle + state;
+    }
+    if (entry.description.length() == 0) return name + middle;
+    if (middle.length() == 0) return name + "  " + entry.description;
+    return name + middle + "  " + entry.description;
+}
+
+// ---------------------------------------------------------------------------
+// Show and script help
+// ---------------------------------------------------------------------------
+public fn showLines(
+    name: String,
+    source: String,
+    state: MetaState,
+    meta: Option<Metadata>,
+    description: String,
+    lines: Int
+): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    out.add(name + " - " + description);
+    out.add("state: " + stateDetail(state));
+    out.add("lines: " + lines.toString());
+    out.add("params:");
+    for (let line in paramLines(source)) out.add(line);
+    out.add("declared: " + declaredBadges(meta));
+    out.add("observed: " + observedText(meta));
+    out.add("source:");
+    for (let line in source.lines().toList()) out.add(line);
+    return out;
+}
+
+public fn scriptHelpLines(name: String, description: String, source: String): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    out.add(name + " - " + description);
+    out.add("usage: juno run " + name + " [--name value]...");
+    out.add("params:");
+    for (let line in paramLines(source)) out.add(line);
+    return out;
+}
+
+/// One `--name Type [= default]` line per param, taken from the source so the default is
+/// shown as the user wrote it.
+public fn paramLines(source: String): ArrayList<String> {
+    let parsed = parseScript(source);
+    return match (parsed) {
+        case Option.Some(script) -> paramLinesOf(script, source);
+        case Option.None() -> fallbackParamLines(source);
+    };
+}
+
+fn paramLinesOf(script: Script, source: String): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    let lines = source.lines().toList();
+    for (let item in script.params) {
+        let written = lines.at(item.line - 1).getOrElse("");
+        out.add(paramLine(item, written));
+    }
+    if (out.size == 0) out.add("  (none)");
+    return out;
+}
+
+fn paramLine(item: ParamDecl, written: String): String {
+    let colon = written.indexOf(":");
+    let equals = written.indexOf("=");
+    let mut kind = "";
+    if (colon >= 0) {
+        let end = if (equals > colon) then equals else written.length();
+        kind = written.substring(colon + 1, end).getOrElse("").trim();
+    }
+    let mut line = "  --" + item.name;
+    if (kind.length() > 0) line = line + " " + kind;
+    match (item.value) {
+        case Option.Some(_) -> line = line + defaultSuffix(written, equals);
+        case Option.None() -> line = line + " (required)";
+    };
+    return line;
+}
+
+fn defaultSuffix(written: String, equals: Int): String {
+    if (equals >= 0) {
+        return " = " + written.substring(equals + 1, written.length()).getOrElse("").trim();
+    }
+    return " = ...";
+}
+
+fn fallbackParamLines(source: String): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    for (let line in source.lines().toList()) {
+        let trimmed = line.trim();
+        if (trimmed.startsWith("param ")) out.add("  " + trimmed);
+    }
+    if (out.size == 0) out.add("  (none)");
+    return out;
+}
+
+fn parseScript(source: String): Option<Script> {
+    let scanned = scan(source);
+    if (hasScanError(scanned.error)) return Option<Script>.None();
+    let parsed = parse(scanned.tokens);
+    return parsed.script;
+}
+
+fn hasScanError(error: Option<ScanError>): Boolean =
+    match (error) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+// ---------------------------------------------------------------------------
+// Verify and refresh
+// ---------------------------------------------------------------------------
+public fn findingText(finding: Finding): String =
+    match (finding) {
+        case Finding.MissingMeta(name) -> "missing meta: " + name;
+        case Finding.MalformedMeta(name, problem) -> "malformed meta: " + name + ": " + problem;
+        case Finding.NewerMeta(name, format) ->
+            "newer meta: " + name + " (format " + format.toString() + ")";
+        case Finding.HashMismatch(name) -> "stale meta: " + name + " (source changed)";
+        case Finding.OldAnalyzer(name, stored, current) ->
+            "stale meta: "
+                + name
+                + " (analyzer " + stored.toString() + " -> " + current.toString() + ")";
+        case Finding.OrphanMeta(name) -> "orphan meta: " + name;
+        case Finding.SourceUnreadable(name, problem) ->
+            "unreadable source: " + name + ": " + problem;
+        case Finding.AnalysisFailed(name, message, line, column) ->
+            "rejected script: "
+                + name + ": " + message
+                + " (" + line.toString() + ":" + column.toString() + ")";
+        case Finding.InvalidFileName(fileName) -> "invalid file name: " + fileName;
+        case Finding.CatalogUnreadable(problem) -> "unreadable catalog: " + problem;
+    };
+
+// ---------------------------------------------------------------------------
+// Help
+// ---------------------------------------------------------------------------
+public fn generalHelp(): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    out.add("juno - a small scripting language for file system work");
+    out.add("");
+    out.add("usage: juno [--root <dir>] <command> [options]");
+    out.add("");
+    out.add("commands:");
+    out.add("  add <path> [--replace]          register a script");
+    out.add("  list                            show registered scripts");
+    out.add("  show <name>                     print one script");
+    out.add("  remove <name>                   move a script to .removed/");
+    out.add("  verify                          report catalog problems");
+    out.add("  refresh                         rebuild metadata");
+    out.add("  run [--yes] [--dry-run] <name> [args]");
+    out.add("                                  run a script");
+    out.add("  help [command]                  show help");
+    out.add("");
+    out.add("global options:");
+    out.add("  --root <dir>                    catalog directory (default: ~/.juno)");
+    out.add("  --help                          show help");
+    return out;
+}
+
+/// Help for one command, or `None` when the topic is not a command.
+public fn commandHelp(topic: String): Option<ArrayList<String>> {
+    if (topic == "add") return Option.Some(helpLines("add", "add <path> [--replace]", "Register a script. The name is the file stem."));
+    if (topic == "list") return Option.Some(helpLines("list", "list", "Show every registered script."));
+    if (topic == "show") return Option.Some(helpLines("show", "show <name>", "Print one script and its metadata."));
+    if (topic == "remove") return Option.Some(helpLines("remove", "remove <name>", "Move a script's source and metadata to .removed/."));
+    if (topic == "verify") return Option.Some(helpLines("verify", "verify", "Report catalog problems without writing."));
+    if (topic == "refresh") return Option.Some(helpLines("refresh", "refresh", "Rebuild metadata from the current sources."));
+    if (topic == "run") return Option.Some(
+        helpLines(
+            "run",
+            "run [--yes] [--dry-run] <name> [args]",
+            "Run a script. Flags before the name belong to Juno; after the name they belong to the script."
+        )
+    );
+    if (topic == "help") return Option.Some(helpLines("help", "help [command]", "Show general or command help."));
+    return Option<ArrayList<String>>.None();
+}
+
+fn helpLines(name: String, usage: String, summary: String): ArrayList<String> {
+    let out = ArrayList<String>.empty();
+    out.add(summary);
+    out.add("");
+    out.add("usage: juno " + usage);
+    if (name == "run") {
+        out.add("");
+        out.add("  --yes       run without the confirmation prompt");
+        out.add("  --dry-run   print the plan and change nothing");
+        out.add("  --help      after a name, show that script's help");
+    }
+    if (name == "add") {
+        out.add("");
+        out.add("  --replace   accept a different script with the same name");
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Small text helpers
+// ---------------------------------------------------------------------------
+fn addBadge(items: &ArrayList<String>, text: String): Unit {
+    if (text.length() > 0) items.add(text);
+}
+
+fn joinSpaced(items: ArrayList<String>): String {
+    let mut text = "";
+    for (let item in items) {
+        if (text.length() > 0) text = text + " ";
+        text = text + item;
+    }
+    return text;
+}
+
+fn padEnd(text: String, width: Int): String {
+    let mut result = text;
+    while (result.length() < width) result = result + " ";
+    return result;
+}

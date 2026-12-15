@@ -19,7 +19,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Add
 // ---------------------------------------------------------------------------
-@ Test public fn addsTheSourceAndTheMetadata(): Unit performs TestFailure {
+@Test
+public fn addsTheSourceAndTheMetadata(): Unit performs TestFailure {
     let base = stBase("add");
     let root = stRoot(base);
     let file = stInput(base, "hello", stScript("hello", "Say hello"));
@@ -40,7 +41,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn rejectsABadNameWithoutWriting(): Unit performs TestFailure {
+@Test
+public fn rejectsABadNameWithoutWriting(): Unit performs TestFailure {
     let base = stBase("bad-name");
     let root = stRoot(base);
     let file = stInput(base, "Bad-Name", stScript("Bad-Name", "No"));
@@ -51,7 +53,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn rejectsAFailedAnalysisWithoutWriting(): Unit performs TestFailure {
+@Test
+public fn rejectsAFailedAnalysisWithoutWriting(): Unit performs TestFailure {
     let base = stBase("bad-analysis");
     let root = stRoot(base);
     let file = stInput(base, "broken", "script broken \"Broken\"\n\n1 + true\n");
@@ -62,7 +65,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn addingTheSameContentIsANoOp(): Unit performs TestFailure {
+@Test
+public fn addingTheSameContentIsANoOp(): Unit performs TestFailure {
     let base = stBase("same");
     let root = stRoot(base);
     let file = stInput(base, "hello", stScript("hello", "Say hello"));
@@ -74,7 +78,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn aDifferentContentNeedsReplace(): Unit performs TestFailure {
+@Test
+public fn aDifferentContentNeedsReplace(): Unit performs TestFailure {
     let base = stBase("replace");
     let root = stRoot(base);
     let file = stInput(base, "hello", stScript("hello", "First"));
@@ -94,7 +99,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Read-only commands
 // ---------------------------------------------------------------------------
-@ Test public fn loadListShowAndVerifyNeverWrite(): Unit performs TestFailure {
+@Test
+public fn loadListShowAndVerifyNeverWrite(): Unit performs TestFailure {
     let base = stBase("read-only");
     let root = stRoot(base);
     stAdd(base, root, "alpha", "Alpha");
@@ -111,7 +117,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn listSortsNamesAndSkipsWhatItCannotUse(): Unit performs TestFailure {
+@Test
+public fn listSortsNamesAndSkipsWhatItCannotUse(): Unit performs TestFailure {
     let base = stBase("list");
     let root = stRoot(base);
     stAdd(base, root, "zeta", "Zeta");
@@ -133,7 +140,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn loadReportsEveryMetadataState(): Unit performs TestFailure {
+@Test
+public fn loadReportsEveryMetadataState(): Unit performs TestFailure {
     let base = stBase("states");
     let root = stRoot(base);
     stEnsure(root);
@@ -171,7 +179,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Remove
 // ---------------------------------------------------------------------------
-@ Test public fn removeMovesBothFilesAndAddsASuffixOnCollision(): Unit performs TestFailure {
+@Test
+public fn removeMovesBothFilesAndAddsASuffixOnCollision(): Unit performs TestFailure {
     let base = stBase("remove");
     let root = stRoot(base);
     stAdd(base, root, "hello", "Hello");
@@ -205,7 +214,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Verify
 // ---------------------------------------------------------------------------
-@ Test public fn verifyReportsFindingsWithoutWriting(): Unit performs TestFailure {
+@Test
+public fn verifyReportsFindingsWithoutWriting(): Unit performs TestFailure {
     let base = stBase("verify");
     let root = stRoot(base);
     stAdd(base, root, "fresh", "Fresh");
@@ -241,7 +251,8 @@ import zeron.test.assertTrue;
 // ---------------------------------------------------------------------------
 // Refresh
 // ---------------------------------------------------------------------------
-@ Test public fn refreshRebuildsMetadataAndKeepsARunWhenOnlyTheAnalyzerChanged(): Unit
+@Test
+public fn refreshRebuildsMetadataAndKeepsARunWhenOnlyTheAnalyzerChanged(): Unit
     performs TestFailure {
     let base = stBase("refresh-run");
     let root = stRoot(base);
@@ -264,7 +275,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn refreshRewritesASourceThatNormalizationChanged(): Unit performs TestFailure {
+@Test
+public fn refreshRewritesASourceThatNormalizationChanged(): Unit performs TestFailure {
     let base = stBase("refresh-normalize");
     let root = stRoot(base);
     stAdd(base, root, "hello", "Hello");
@@ -276,7 +288,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn aFailedRefreshLeavesTheMetadataByteIdentical(): Unit performs TestFailure {
+@Test
+public fn aFailedRefreshLeavesTheMetadataByteIdentical(): Unit performs TestFailure {
     let base = stBase("refresh-fail");
     let root = stRoot(base);
     stAdd(base, root, "hello", "Hello");
@@ -300,7 +313,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn refreshDeletesOrphanMetadataAndIgnoresLeftovers(): Unit performs TestFailure {
+@Test
+public fn refreshDeletesOrphanMetadataAndIgnoresLeftovers(): Unit performs TestFailure {
     let base = stBase("refresh-orphan");
     let root = stRoot(base);
     stAdd(base, root, "hello", "Hello");
@@ -325,7 +339,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn refreshNeverOverwritesANewerFormat(): Unit performs TestFailure {
+@Test
+public fn refreshNeverOverwritesANewerFormat(): Unit performs TestFailure {
     let base = stBase("refresh-future");
     let root = stRoot(base);
     stAdd(base, root, "hello", "Hello");
@@ -342,7 +357,8 @@ import zeron.test.assertTrue;
     stClean(base);
 }
 
-@ Test public fn addDoesNotOverwriteANewerFormat(): Unit performs TestFailure {
+@Test
+public fn addDoesNotOverwriteANewerFormat(): Unit performs TestFailure {
     let base = stBase("add-future");
     let root = stRoot(base);
     stEnsure(root);

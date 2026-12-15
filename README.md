@@ -4,9 +4,8 @@ Juno is a small scripting language for file system work. You write short scripts
 move, rename, copy, read, and check files. You can also write logic on top of that work:
 conditions, loops over file lists, and small transformations.
 
-One program holds the whole toolchain and the language runtime. The current build contains
-the scanner, parser, analyzer, interpreter, and executor. The catalog and command-line
-front end, which will store, list, inspect, and run scripts, are the next slice.
+One program holds the whole toolchain and the language runtime. The build contains the
+scanner, parser, analyzer, interpreter, executor, catalog, and command-line front end.
 
 Juno is written in Zeron.
 
@@ -34,17 +33,30 @@ Juno is written in Zeron.
 | Interpreter | Evaluates a checked script and builds a plan of file changes. | Implemented |
 | Executor | Runs the plan against the disk. | Implemented |
 | Host facades | Tiny Java bridge for host file facts, copy/move, hashing, and terminal detection. | Implemented |
-| Catalog | Stores, lists, inspects, and runs scripts. | Store operations and run pipeline implemented; command line planned |
-| Command line | Reads command-line arguments and dispatches catalog commands. | Planned |
+| Catalog | Stores, lists, inspects, and runs scripts. | Implemented |
+| Command line | Reads command-line arguments and dispatches catalog commands. | Implemented |
 
 The planned path-conflict checks in the analyzer are not implemented yet.
 
 ## Status
 
 Working prototype. The five-stage language pipeline, the plan executor, the catalog
-store operations, and the run pipeline are implemented and tested. The command-line
-front end is not built yet, so there is no `juno` command and `src/juno.zn` is still a
-placeholder entry point.
+store operations, the run pipeline, and the command-line front end are implemented and
+tested. `src/juno.zn` reads the arguments and hands them to `cliMain`.
+
+## Exit status
+
+| Code | Meaning | Examples |
+| --- | --- | --- |
+| 0 | Success | `--dry-run`, "nothing to do", `help` |
+| 1 | Run failed | the executor stopped partway |
+| 2 | Usage error | a bad flag, a bad param value, an unknown command |
+| 3 | Script rejected | an analysis or evaluation error |
+| 4 | Refused | no terminal to confirm, the user declined, a plan that the analysis did not predict |
+| 5 | Catalog error | not found, a name collision, an invalid name, `verify` findings |
+
+A usage error prints one line and a hint on stderr. Data a command produces goes to
+stdout; diagnostics, warnings, and the confirmation prompt go to stderr.
 
 ## Documents
 
@@ -80,7 +92,8 @@ platform; it compiles the facades and then forwards to Zeron.
 With no arguments, each script runs `zeron build`. Any argument is passed through to
 `zeron`, so a command cannot skip the facade compile.
 
-Until the catalog lands, `zeron run` reaches the placeholder `main` and does nothing.
+`zeron run` starts `main` in `src/juno.zn`. It does not pass arguments through, so to
+give Juno arguments, build first and then start the built classes with `java`.
 
 The scripts keep the Java surface from falling behind: every Zeron command recompiles the
 tiny facades first. Juno code otherwise uses only Zeron and the standard library. The

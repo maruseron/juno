@@ -1,0 +1,910 @@
+package cli;
+
+import catalog.Declared;
+import catalog.EffectState;
+import catalog.KindFootprint;
+import catalog.MetaState;
+import catalog.Reason;
+
+import java.lang.System;
+
+import run.Console;
+import run.RunOptions;
+
+import zeron.collections.ArrayList;
+import zeron.fs.Path as DiskPath;
+import zeron.io.IoFailure;
+import zeron.io.text.readText;
+import zeron.io.text.writeText;
+import zeron.resource.DisposeFailure;
+import zeron.test.Test;
+import zeron.test.TestFailure;
+import zeron.test.assertContains;
+import zeron.test.assertEquals;
+import zeron.test.assertFalse;
+import zeron.test.assertTrue;
+
+// ---------------------------------------------------------------------------
+// A console the tests control
+// ---------------------------------------------------------------------------
+class CliConsole is Console {
+    outLines: &ArrayList<String>;
+    errLines: &ArrayList<String>;
+    answers: &ArrayList<String>;
+    interactive: Boolean;
+
+    private constructor new;
+
+    public constructor make(interactive: Boolean, answers: &ArrayList<String>) =
+        CliConsole.new(
+            ArrayList<String>.empty(),
+            ArrayList<String>.empty(),
+            answers,
+            interactive
+        );
+
+    public mut out(line: String): Unit {
+        this.outLines.add(line);
+    }
+
+    public mut err(line: String): Unit {
+        this.errLines.add(line);
+    }
+
+    public mut ask(question: String): Option<String> {
+        this.errLines.add(question);
+        if (this.answers.size == 0) return Option<String>.None();
+        let answer = this.answers.at(0).getOrElse("");
+        this.answers.removeAt(0);
+        return Option.Some(answer);
+    }
+
+    public isInteractive(): Boolean = this.interactive;
+
+    public lines(): &ArrayList<String> = this.outLines;
+
+    public errors(): &ArrayList<String> = this.errLines;
+}
+
+// ---------------------------------------------------------------------------
+// Parser: global options and commands
+// ---------------------------------------------------------------------------
+@Test
+public fn emptyArgsAskForHelp(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs());
+    assertTrue(clIsHelp(invocation.command, Option<String>.None()), "empty args show help");
+    assertFalse(invocation.global.help, "the help flag is not set");
+}
+
+@Test
+public fn globalRootComesBeforeTheCommand(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("--root", "/tmp/juno", "list"));
+    assertEquals("list", clCommandName(invocation.command), "the command is list");
+    match (invocation.global.root) {
+        case Option.Some(value) -> assertEquals("/tmp/juno", value, "the root is captured");
+        case Option.None() -> zeron.test.fail("the root is missing");
+    };
+}
+
+@Test
+public fn rootAcceptsTheEqualsForm(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("--root=/tmp/juno", "verify"));
+    match (invocation.global.root) {
+        case Option.Some(value) -> assertEquals("/tmp/juno", value, "the root is captured");
+        case Option.None() -> zeron.test.fail("the root is missing");
+    };
+}
+
+@Test
+public fn globalHelpShortCircuitsTheCommand(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("--help", "list"));
+    assertTrue(invocation.global.help, "the global help flag is set");
+    assertTrue(clIsHelp(invocation.command, Option<String>.None()), "help is the command");
+}
+
+@Test
+public fn unknownCommandIsAUsageProblem(): Unit performs TestFailure {
+    let problem = clRejected(clArgs("frobnicate"));
+    assertContains(problem, "unknown command", "the problem names the command kind");
+}
+
+@Test
+public fn missingRootValueIsAUsageProblem(): Unit performs TestFailure {
+    let problem = clRejected(clArgs("--root"));
+    assertContains(problem, "--root", "the problem names the option");
+}
+
+@Test
+public fn duplicateRootIsAUsageProblem(): Unit performs TestFailure {
+    let problem = clRejected(clArgs("--root", "a", "--root", "b", "list"));
+    assertContains(problem, "--root", "the problem names the option");
+}
+
+// ---------------------------------------------------------------------------
+// Parser: add
+// ---------------------------------------------------------------------------
+@Test
+public fn addTakesOnePathAndReplace(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("add", "hello.juno", "--replace"));
+    clCheckAddCommand(invocation.command, "hello.juno", true);
+}
+
+@Test
+public fn addNeedsAPath(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("add")), "path", "the problem asks for a path");
+}
+
+@Test
+public fn addRejectsASecondPath(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("add", "a.juno", "b.juno")), "one", "one path only");
+}
+
+@Test
+public fn addRejectsUnknownFlags(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("add", "--force", "a.juno")), "--force", "names the flag");
+}
+
+@Test
+public fn doubleDashAllowsADashPath(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("add", "--", "--odd.juno"));
+    clCheckAddCommand(invocation.command, "--odd.juno", false);
+}
+
+// ---------------------------------------------------------------------------
+// Parser: one-name commands
+// ---------------------------------------------------------------------------
+@Test
+public fn showAndRemoveTakeOneName(): Unit performs TestFailure {
+    let shown = clParsed(clArgs("show", "clean_logs"));
+    match (shown.command) {
+        case Command.ShowScript(name) -> assertEquals("clean_logs", name, "show name");
+        case _ -> zeron.test.fail("show was not parsed");
+    };
+    let removed = clParsed(clArgs("remove", "clean_logs"));
+    match (removed.command) {
+        case Command.RemoveScript(name) -> assertEquals("clean_logs", name, "remove name");
+        case _ -> zeron.test.fail("remove was not parsed");
+    };
+}
+
+@Test
+public fn showNeedsAName(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("show")), "name", "the problem asks for a name");
+}
+
+@Test
+public fn removeRejectsASecondName(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("remove", "a", "b")), "one", "one name only");
+}
+
+// ---------------------------------------------------------------------------
+// Parser: bare commands and help
+// ---------------------------------------------------------------------------
+@Test
+public fn bareCommandsTakeNoArguments(): Unit performs TestFailure {
+    assertEquals("list", clCommandName(clParsed(clArgs("list")).command), "list");
+    assertEquals("verify", clCommandName(clParsed(clArgs("verify")).command), "verify");
+    assertEquals("refresh", clCommandName(clParsed(clArgs("refresh")).command), "refresh");
+    assertContains(clRejected(clArgs("list", "extra")), "no arguments", "list is bare");
+}
+
+@Test
+public fn helpTakesAnOptionalTopic(): Unit performs TestFailure {
+    assertTrue(clIsHelp(clParsed(clArgs("help")).command, Option<String>.None()), "general");
+    assertTrue(
+        clIsHelp(clParsed(clArgs("help", "run")).command, Option<String>.Some("run")),
+        "run help"
+    );
+    assertContains(clRejected(clArgs("help", "a", "b")), "one", "one topic only");
+}
+
+@Test
+public fn aCommandHelpFlagShowsItsOwnPage(): Unit performs TestFailure {
+    assertTrue(
+        clIsHelp(clParsed(clArgs("add", "--help")).command, Option<String>.Some("add")),
+        "add --help"
+    );
+    assertTrue(
+        clIsHelp(clParsed(clArgs("list", "--help")).command, Option<String>.Some("list")),
+        "list --help"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Parser: run flag ownership
+// ---------------------------------------------------------------------------
+@Test
+public fn runFlagsBeforeTheNameBelongToJuno(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("run", "--dry-run", "--yes", "clean_logs", "--days", "7"));
+    clCheckRunBefore(invocation.command);
+}
+
+@Test
+public fn runFlagsAfterTheNameBelongToTheScript(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("run", "clean_logs", "--dry-run"));
+    clCheckRunAfter(invocation.command);
+}
+
+@Test
+public fn runNeedsAName(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("run", "--dry-run")), "name", "the problem asks for a name");
+}
+
+@Test
+public fn runRejectsUnknownJunoFlagsBeforeTheName(): Unit performs TestFailure {
+    assertContains(clRejected(clArgs("run", "--fast", "clean")), "--fast", "names the flag");
+}
+
+@Test
+public fn runDoubleDashStopsJunoFlagParsing(): Unit performs TestFailure {
+    let invocation = clParsed(clArgs("run", "--", "--dry-run", "--yes"));
+    clCheckRunDoubleDash(invocation.command);
+}
+
+@Test
+public fn parsingNeverTouchesTheDisk(): Unit performs TestFailure {
+    let base = clBase("parse-pure");
+    let missing = DiskPath.from(base).resolve("never-created").toString();
+    let invocation = clParsed(clArgs("--root", missing, "list"));
+    assertFalse(DiskPath.from(missing).exists(), "parse did not create the root");
+    match (invocation.global.root) {
+        case Option.Some(value) -> assertEquals(missing, value, "the root is only text");
+        case Option.None() -> zeron.test.fail("the root is missing");
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Root resolution
+// ---------------------------------------------------------------------------
+@Test
+public fn rootFlagsBeatTheEnvironmentAndTheHome(): Unit performs TestFailure {
+    let root = resolveRoot(
+        Option.Some("/from/flag"),
+        Option.Some("/from/env"),
+        "/home/user"
+    );
+    assertContains(clPosix(root), "/from/flag", "the flag wins");
+}
+
+@Test
+public fn theEnvironmentBeatsTheHome(): Unit performs TestFailure {
+    let root = resolveRoot(Option<String>.None(), Option.Some("/from/env"), "/home/user");
+    assertContains(clPosix(root), "/from/env", "the environment wins");
+}
+
+@Test
+public fn theHomeIsTheLastResort(): Unit performs TestFailure {
+    let root = resolveRoot(Option<String>.None(), Option<String>.None(), "/home/user");
+    assertTrue(clPosix(root).endsWith("/home/user/.juno"), "the default is ~/.juno");
+}
+
+@Test
+public fn anEmptyEnvironmentFallsBackToTheHome(): Unit performs TestFailure {
+    let root = resolveRoot(Option<String>.None(), Option.Some(""), "/home/user");
+    assertTrue(clPosix(root).endsWith("/home/user/.juno"), "an empty value means unset");
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: read-only commands and missing roots
+// ---------------------------------------------------------------------------
+@Test
+public fn listOnAMissingRootIsEmptyAndCreatesNothing(): Unit performs TestFailure {
+    let base = clBase("missing-root");
+    let root = clRoot(base);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("list"), root, console);
+    assertEquals(0, exitFor(outcome), "success");
+    assertEquals(0, console.lines().size, "no rows");
+    assertEquals(0, console.errors().size, "no diagnostics");
+    assertFalse(DiskPath.from(root).exists(), "the root was not created");
+    clClean(base);
+}
+
+@Test
+public fn showOnAMissingRootIsACatalogError(): Unit performs TestFailure {
+    let base = clBase("missing-show");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("show", "hello"), clRoot(base), console);
+    assertEquals(5, exitFor(outcome), "catalog error");
+    assertContains(clJoined(console.errors()), "no such script", "the error is on stderr");
+    assertEquals(0, console.lines().size, "nothing on stdout");
+    clClean(base);
+}
+
+@Test
+public fn verifyOnAMissingRootSucceedsQuietly(): Unit performs TestFailure {
+    let base = clBase("missing-verify");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("verify"), clRoot(base), console);
+    assertEquals(0, exitFor(outcome), "success");
+    assertEquals(0, console.lines().size, "nothing on stdout");
+    assertEquals(0, console.errors().size, "nothing on stderr");
+    clClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: add, list, show, remove
+// ---------------------------------------------------------------------------
+@Test
+public fn addListShowRemoveGolden(): Unit performs TestFailure {
+    let base = clBase("golden");
+    let root = clRoot(base);
+    let input = clScript(base, "hello", "script hello \"Say hello\"\n\n1\n");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let added = clDispatch(clArgs("add", input), root, console);
+    assertEquals(0, exitFor(added), "add succeeds");
+    assertEquals("added hello", console.lines().at(0).getOrElse(""), "add reports the name");
+
+    let listed = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("list"), root, listed);
+    assertEquals("hello         Say hello", listed.lines().at(0).getOrElse(""), "list row");
+
+    let shown = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("show", "hello"), root, shown);
+    clShowGolden(shown.lines());
+
+    let removed = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("remove", "hello"), root, removed);
+    assertEquals(0, exitFor(outcome), "remove succeeds");
+    assertEquals("removed hello", removed.lines().at(0).getOrElse(""), "remove reports");
+
+    let empty = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("list"), root, empty);
+    assertEquals(0, empty.lines().size, "the catalog is empty again");
+    clClean(base);
+}
+
+@Test
+public fn staleMetadataIsShownInline(): Unit performs TestFailure {
+    let base = clBase("stale-golden");
+    let root = clRoot(base);
+    let input = clScript(base, "hello", "script hello \"Say hello\"\n\n1\n");
+    let quiet1 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet1);
+    clWrite(clScriptPath(root, "hello"), "script hello \"Edited\"\n\n1\n");
+
+    let listed = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("list"), root, listed);
+    assertEquals(
+        "hello       (stale)  Edited",
+        listed.lines().at(0).getOrElse(""),
+        "the stale label is inline"
+    );
+
+    let shown = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("show", "hello"), root, shown);
+    assertEquals("state: stale: source changed", shown.lines().at(1).getOrElse(""), "show state");
+    clClean(base);
+}
+
+@Test
+public fn addRejectsACommandName(): Unit performs TestFailure {
+    let base = clBase("command-name");
+    let root = clRoot(base);
+    let input = clScript(base, "run", "script run \"clash\"\n\n1\n");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("add", input), root, console);
+    assertEquals(5, exitFor(outcome), "a reserved name is a catalog error");
+    assertContains(clJoined(console.errors()), "command", "the reason mentions the clash");
+    clClean(base);
+}
+
+@Test
+public fn addOfABrokenScriptIsRejected(): Unit performs TestFailure {
+    let base = clBase("reject-add");
+    let root = clRoot(base);
+    let input = clScript(base, "broken", "script broken \"Broken\"\n\n1 + true\n");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("add", input), root, console);
+    assertEquals(3, exitFor(outcome), "an invalid script is rejected");
+    assertEquals(0, console.lines().size, "nothing on stdout");
+    assertTrue(console.errors().size > 0, "the reason is on stderr");
+    clClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: usage and help
+// ---------------------------------------------------------------------------
+@Test
+public fn unknownCommandPrintsOneLineAndAHint(): Unit performs TestFailure {
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = reportUsage("unknown command \"x\"", Option<String>.None(), console);
+    assertEquals(2, exitFor(outcome), "usage error");
+    assertEquals(2, console.errors().size, "one line and one hint");
+    assertContains(console.errors().at(1).getOrElse(""), "try 'juno help'", "the hint");
+}
+
+@Test
+public fn helpGoesToStdout(): Unit performs TestFailure {
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("help"), clRoot(clBase("help")), console);
+    assertEquals(0, exitFor(outcome), "help succeeds");
+    assertContains(clJoined(console.lines()), "usage: juno", "the usage line");
+    assertEquals(0, console.errors().size, "nothing on stderr");
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: run exit statuses
+// ---------------------------------------------------------------------------
+@Test
+public fn aDryRunSucceedsAndWritesNothing(): Unit performs TestFailure {
+    let base = clBase("run-dry");
+    let root = clRoot(base);
+    let target = DiskPath.from(base).resolve("out/hello.txt").toString();
+    let input = clScript(base, "writer", clWriterScript("writer", target));
+    let quiet2 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet2);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "--dry-run", "writer"), root, console);
+    assertEquals(0, exitFor(outcome), "a dry run is success");
+    assertFalse(DiskPath.from(target).exists(), "nothing was written");
+    assertContains(clJoined(console.lines()), "Dry run", "the dry run says so");
+    clClean(base);
+}
+
+@Test
+public fn aConfirmedRunSucceedsAndRecords(): Unit performs TestFailure {
+    let base = clBase("run-yes");
+    let root = clRoot(base);
+    let target = DiskPath.from(base).resolve("hello.txt").toString();
+    let input = clScript(base, "writer", clWriterScript("writer", target));
+    let quiet3 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet3);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "--yes", "writer"), root, console);
+    assertEquals(0, exitFor(outcome), "the run succeeds");
+    assertTrue(DiskPath.from(target).exists(), "the file was written");
+
+    let shown = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("show", "writer"), root, shown);
+    assertContains(clJoined(shown.lines()), "observed: [writes]", "the run is observed");
+    clClean(base);
+}
+
+@Test
+public fn aNonInteractiveRunWithoutYesIsRefused(): Unit performs TestFailure {
+    let base = clBase("run-refused");
+    let root = clRoot(base);
+    let target = DiskPath.from(base).resolve("hello.txt").toString();
+    let input = clScript(base, "writer", clWriterScript("writer", target));
+    clWrite(target, "old");
+    let quiet4 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet4);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "writer"), root, console);
+    assertEquals(4, exitFor(outcome), "refused without confirmation");
+    assertEquals("old", clRead(target), "nothing ran");
+    assertContains(clJoined(console.errors()), "refused", "the reason is on stderr");
+    clClean(base);
+}
+
+@Test
+public fn aDeclinedPromptIsRefused(): Unit performs TestFailure {
+    let base = clBase("run-declined");
+    let root = clRoot(base);
+    let target = DiskPath.from(base).resolve("hello.txt").toString();
+    let input = clScript(base, "writer", clWriterScript("writer", target));
+    clWrite(target, "old");
+    let quiet5 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet5);
+    let answers = ArrayList<String>.empty();
+    answers.add("n");
+    let console = CliConsole.make(true, answers);
+    let outcome = clDispatch(clArgs("run", "writer"), root, console);
+    assertEquals(4, exitFor(outcome), "a declined prompt is refused");
+    assertEquals("old", clRead(target), "nothing ran");
+    clClean(base);
+}
+
+@Test
+public fn aFailedStepIsRunFailed(): Unit performs TestFailure {
+    let base = clBase("run-failed");
+    let root = clRoot(base);
+    // A write onto a directory cannot finish, so the executor stops at that step.
+    let blocked = DiskPath.from(base).resolve("blocked").toString();
+    clEnsure(blocked);
+    let source = clWriterScript("cleanup", blocked);
+    let input = clScript(base, "cleanup", source);
+    let quiet6 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet6);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "--yes", "cleanup"), root, console);
+    assertEquals(1, exitFor(outcome), "a stopped executor is a run failure");
+    assertContains(clJoined(console.errors()), "failed", "the failure is on stderr");
+    clClean(base);
+}
+
+@Test
+public fn aRejectedSourceAtRunTimeIsAScriptError(): Unit performs TestFailure {
+    let base = clBase("run-rejected");
+    let root = clRoot(base);
+    let input = clScript(base, "broken", "script broken \"Broken\"\n\n1\n");
+    let quiet7 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet7);
+    clWrite(clScriptPath(root, "broken"), "script broken \"Broken\"\n\n1 + true\n");
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "--yes", "broken"), root, console);
+    assertEquals(3, exitFor(outcome), "a source that does not check is rejected");
+    assertContains(clJoined(console.errors()), "does not work on", "the analysis reason is shown");
+    clClean(base);
+}
+
+@Test
+public fn helpAfterTheScriptNameShowsTheScriptHelp(): Unit performs TestFailure {
+    let base = clBase("run-script-help");
+    let root = clRoot(base);
+    let source = "script writer \"Write\"\nparam count: Int = 2\n\n1\n";
+    let input = clScript(base, "writer", source);
+    let quiet8 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet8);
+    let console = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("run", "writer", "--help"), root, console);
+    assertEquals(0, exitFor(outcome), "script help succeeds");
+    assertContains(clJoined(console.lines()), "usage: juno run writer", "the script usage");
+    assertContains(clJoined(console.lines()), "--count", "the param list");
+    clClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: golden list, replace, and a full journey
+// ---------------------------------------------------------------------------
+@Test
+public fn listGoldenWithAFreshAndAStaleEntry(): Unit performs TestFailure {
+    let base = clBase("list-golden");
+    let root = clRoot(base);
+    let hello = clScript(base, "hello", "script hello \"Say hello\"\n\n1\n");
+    let notes = clScript(base, "notes", "script notes \"Notes\"\n\n1\n");
+    let quiet9 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", hello), root, quiet9);
+    let quiet10 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", notes), root, quiet10);
+    clWrite(clScriptPath(root, "notes"), "script notes \"Notes edited\"\n\n1\n");
+
+    let listed = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("list"), root, listed);
+    assertEquals(0, exitFor(outcome), "list succeeds");
+    assertEquals(2, listed.lines().size, "two rows");
+    assertEquals("hello         Say hello", listed.lines().at(0).getOrElse(""), "fresh row");
+    assertEquals(
+        "notes       (stale)  Notes edited",
+        listed.lines().at(1).getOrElse(""),
+        "stale row"
+    );
+    assertEquals(0, listed.errors().size, "no diagnostics");
+    clClean(base);
+}
+
+@Test
+public fn addReplaceReportsTheRebuiltMeta(): Unit performs TestFailure {
+    let base = clBase("replace-meta");
+    let root = clRoot(base);
+    let input = clScript(base, "hello", "script hello \"Say hello\"\n\n1\n");
+    let quiet11 = CliConsole.make(false, ArrayList<String>.empty());
+    clDispatch(clArgs("add", input), root, quiet11);
+    clWrite(input, "script hello \"Say hello again\"\n\n1\n");
+    let replaced = CliConsole.make(false, ArrayList<String>.empty());
+    let outcome = clDispatch(clArgs("add", "--replace", input), root, replaced);
+    assertEquals(0, exitFor(outcome), "replace succeeds");
+    assertEquals(
+        "replaced hello (meta rebuilt)",
+        replaced.lines().at(0).getOrElse(""),
+        "the replace says the metadata was rebuilt"
+    );
+    clClean(base);
+}
+
+@Test
+public fn aFullJourneyWorks(): Unit performs TestFailure {
+    let base = clBase("journey");
+    let root = clRoot(base);
+    let target = DiskPath.from(base).resolve("hello.txt").toString();
+    let input = clScript(base, "writer", clWriterScript("writer", target));
+
+    let added = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(0, exitFor(clDispatch(clArgs("add", input), root, added)), "add");
+    assertEquals("added writer", added.lines().at(0).getOrElse(""), "the add line");
+
+    let listed = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(0, exitFor(clDispatch(clArgs("list"), root, listed)), "list");
+    assertEquals(1, listed.lines().size, "one row");
+    assertContains(listed.lines().at(0).getOrElse(""), "writer", "the row names the script");
+
+    let shown = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(0, exitFor(clDispatch(clArgs("show", "writer"), root, shown)), "show");
+    assertEquals("writer - Write a file", shown.lines().at(0).getOrElse(""), "the show title");
+
+    let preview = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(
+        0,
+        exitFor(clDispatch(clArgs("run", "--dry-run", "writer"), root, preview)),
+        "the dry run"
+    );
+    assertContains(clJoined(preview.lines()), "Dry run", "the preview says so");
+    assertFalse(DiskPath.from(target).exists(), "the preview changed nothing");
+
+    let ran = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(
+        0,
+        exitFor(clDispatch(clArgs("run", "--yes", "writer"), root, ran)),
+        "the run"
+    );
+    assertEquals("writer: ok (1 step(s))", ran.lines().at(0).getOrElse(""), "the run line");
+    assertEquals("hello", clRead(target), "the file was written");
+
+    let after = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(0, exitFor(clDispatch(clArgs("list"), root, after)), "list after the run");
+    assertEquals(
+        "writer      [writes]  Write a file",
+        after.lines().at(0).getOrElse(""),
+        "the row keeps the declared badge"
+    );
+
+    let observed = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(
+        0,
+        exitFor(clDispatch(clArgs("show", "writer"), root, observed)),
+        "show after the run"
+    );
+    let detail = clJoined(observed.lines());
+    assertContains(detail, "observed: [writes]", "the observed badge");
+    assertContains(detail, "executed 1", "the observed counts");
+
+    let removed = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(
+        0,
+        exitFor(clDispatch(clArgs("remove", "writer"), root, removed)),
+        "remove"
+    );
+    assertEquals("removed writer", removed.lines().at(0).getOrElse(""), "the remove line");
+
+    let empty = CliConsole.make(false, ArrayList<String>.empty());
+    assertEquals(0, exitFor(clDispatch(clArgs("list"), root, empty)), "list at the end");
+    assertEquals(0, empty.lines().size, "the catalog is empty again");
+    clClean(base);
+}
+
+// ---------------------------------------------------------------------------
+// Exit status table
+// ---------------------------------------------------------------------------
+@Test
+public fn theExitStatusesAreFrozen(): Unit performs TestFailure {
+    assertEquals(0, exitFor(Outcome.Succeeded()), "success");
+    assertEquals(1, exitFor(Outcome.RunFailed()), "run failed");
+    assertEquals(2, exitFor(Outcome.UsageFailed()), "usage");
+    assertEquals(3, exitFor(Outcome.ScriptRejected()), "script rejected");
+    assertEquals(4, exitFor(Outcome.Refused()), "refused");
+    assertEquals(5, exitFor(Outcome.CatalogFailed()), "catalog");
+}
+
+// ---------------------------------------------------------------------------
+// Metadata state labels
+// ---------------------------------------------------------------------------
+@Test
+public fn stateLabelsAreStable(): Unit performs TestFailure {
+    assertEquals("", stateLabel(MetaState.Fresh()), "fresh is blank");
+    assertEquals("(meta rebuilt)", stateLabel(MetaState.Rebuilt(Reason.Missing())), "rebuilt");
+    assertEquals("(stale)", stateLabel(MetaState.Stale(Reason.HashMismatch())), "stale");
+    assertEquals("(meta newer)", stateLabel(MetaState.FromNewerFormat(2)), "newer");
+    assertEquals(
+        "meta rebuilt: metadata missing",
+        stateDetail(MetaState.Rebuilt(Reason.Missing())),
+        "the show detail"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+fn clArgs(items: String...): ArrayList<String> {
+    let args = ArrayList<String>.empty();
+    for (let item in items) args.add(item);
+    return args;
+}
+
+fn clParsed(args: ArrayList<String>): Invocation performs TestFailure =
+    match (parseArguments(args)) {
+        case ParseOutcome.Parsed(invocation) -> invocation;
+        case ParseOutcome.ParseRejected(problem, topic) -> clParsedFailure(problem);
+    };
+
+fn clParsedFailure(problem: String): Invocation performs TestFailure {
+    zeron.test.fail("expected a parsed command, got: " + problem);
+    return Invocation.new(Global.new(Option<String>.None(), false), Command.ListScripts());
+}
+
+fn clRejected(args: ArrayList<String>): String performs TestFailure =
+    match (parseArguments(args)) {
+        case ParseOutcome.Parsed(invocation) -> clRejectedFailure();
+        case ParseOutcome.ParseRejected(problem, topic) -> problem;
+    };
+
+fn clRejectedFailure(): String performs TestFailure {
+    zeron.test.fail("expected a usage problem");
+    return "";
+}
+
+fn clCheckAddCommand(command: Command, expectedPath: String, expectedReplace: Boolean): Unit performs TestFailure =
+    match (command) {
+        case Command.AddScript(path, replace) -> clAssertAdd(path, replace, expectedPath, expectedReplace);
+        case _ -> zeron.test.fail("add was not parsed");
+    };
+
+fn clAssertAdd(
+    path: String,
+    replace: Boolean,
+    expectedPath: String,
+    expectedReplace: Boolean
+): Unit performs TestFailure {
+    assertEquals(expectedPath, path, "the path is captured");
+    assertEquals(expectedReplace, replace, "replace is captured");
+}
+
+fn clCheckRunBefore(command: Command): Unit performs TestFailure =
+    match (command) {
+        case Command.RunScript(options, name, args) -> clAssertRunBefore(options, name, args);
+        case _ -> zeron.test.fail("run was not parsed");
+    };
+
+fn clAssertRunBefore(options: RunOptions, name: String, args: ArrayList<String>): Unit performs TestFailure {
+    assertEquals("clean_logs", name, "the script name");
+    assertTrue(options.dryRun, "dry run is Juno's");
+    assertTrue(options.assumeYes, "yes is Juno's");
+    assertEquals(2, args.size, "two script args");
+    assertEquals("--days", args.at(0).getOrElse(""), "the script sees its own flag");
+    assertEquals("7", args.at(1).getOrElse(""), "the script sees its value");
+}
+
+fn clCheckRunAfter(command: Command): Unit performs TestFailure =
+    match (command) {
+        case Command.RunScript(options, name, args) -> clAssertRunAfter(options, name, args);
+        case _ -> zeron.test.fail("run was not parsed");
+    };
+
+fn clAssertRunAfter(options: RunOptions, name: String, args: ArrayList<String>): Unit performs TestFailure {
+    assertFalse(options.dryRun, "dry run is the script's after the name");
+    assertEquals(1, args.size, "one script arg");
+    assertEquals("--dry-run", args.at(0).getOrElse(""), "the script owns the flag");
+}
+
+fn clCheckRunDoubleDash(command: Command): Unit performs TestFailure =
+    match (command) {
+        case Command.RunScript(options, name, args) -> clAssertRunDoubleDash(options, name, args);
+        case _ -> zeron.test.fail("run was not parsed");
+    };
+
+fn clAssertRunDoubleDash(options: RunOptions, name: String, args: ArrayList<String>): Unit performs TestFailure {
+    assertEquals("--dry-run", name, "the next token becomes the name");
+    assertFalse(options.dryRun, "no flag was read past the separator");
+    assertEquals(1, args.size, "the rest belongs to the script");
+}
+
+fn clDispatch(args: ArrayList<String>, root: String, console: &Console): Outcome =
+    match (parseArguments(args)) {
+        case ParseOutcome.Parsed(invocation) -> dispatch(invocation, Env.EnvAt(root), console);
+        case ParseOutcome.ParseRejected(problem, topic) -> reportUsage(problem, topic, console);
+    };
+
+fn clIsHelp(command: Command, topic: Option<String>): Boolean =
+    match (command) {
+        case Command.Help(found) -> clSameTopic(found, topic);
+        case _ -> false;
+    };
+
+fn clSameTopic(left: Option<String>, right: Option<String>): Boolean {
+    if (clIsNone(left) and clIsNone(right)) return true;
+    if (clIsSome(left) and clIsSome(right)) return left.getOrElse("") == right.getOrElse("");
+    return false;
+}
+
+fn clIsNone(value: Option<String>): Boolean =
+    match (value) {
+        case Option.None() -> true;
+        case Option.Some(_) -> false;
+    };
+
+fn clIsSome(value: Option<String>): Boolean =
+    match (value) {
+        case Option.Some(_) -> true;
+        case Option.None() -> false;
+    };
+
+fn clCommandName(command: Command): String =
+    match (command) {
+        case Command.AddScript(path, replace) -> "add";
+        case Command.ListScripts() -> "list";
+        case Command.ShowScript(name) -> "show";
+        case Command.RemoveScript(name) -> "remove";
+        case Command.VerifyCatalog() -> "verify";
+        case Command.RefreshCatalog() -> "refresh";
+        case Command.RunScript(options, name, args) -> "run";
+        case Command.Help(topic) -> "help";
+    };
+
+fn clShowGolden(lines: ArrayList<String>): Unit performs TestFailure {
+    assertEquals("hello - Say hello", lines.at(0).getOrElse(""), "title");
+    assertEquals("state: fresh", lines.at(1).getOrElse(""), "state");
+    assertEquals("lines: 3", lines.at(2).getOrElse(""), "line count");
+    assertEquals("params:", lines.at(3).getOrElse(""), "params header");
+    assertEquals("  (none)", lines.at(4).getOrElse(""), "no params");
+    assertEquals("declared: ", lines.at(5).getOrElse(""), "no declared effects");
+    assertEquals("observed: none", lines.at(6).getOrElse(""), "no run yet");
+    assertEquals("source:", lines.at(7).getOrElse(""), "source header");
+    assertEquals("script hello \"Say hello\"", lines.at(8).getOrElse(""), "source line");
+    assertEquals("", lines.at(9).getOrElse(""), "blank source line");
+    assertEquals("1", lines.at(10).getOrElse(""), "body");
+}
+
+fn clJoined(lines: &ArrayList<String>): String {
+    let mut text = "";
+    for (let line in lines) text = text + line + "\n";
+    return text;
+}
+
+fn clWriterScript(name: String, target: String): String =
+    "script " + name + " \"Write a file\"\n\nwrite(\"" + clPosix(target) + "\", \"hello\")\n";
+
+fn clPosix(path: String): String = path.replace("\\", "/");
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+fn clBase(label: String): String {
+    let base = System.getProperty("java.io.tmpdir") ?? ".";
+    let name = "juno-cli-" + label + "-" + System.nanoTime().toString();
+    return DiskPath.from(base).resolve(name).toString();
+}
+
+fn clRoot(base: String): String = DiskPath.from(base).resolve("catalog").toString();
+
+fn clScriptPath(root: String, name: String): String =
+    DiskPath.from(root).resolve(name + ".juno").toString();
+
+fn clScript(base: String, name: String, text: String): String {
+    let input = DiskPath.from(base).resolve("input").toString();
+    clEnsure(input);
+    let file = DiskPath.from(input).resolve(name + ".juno").toString();
+    clWrite(file, text);
+    return file;
+}
+
+fn clEnsure(path: String): Unit =
+    handle (DiskPath.from(path).createDirectories()) with {
+        case IoFailure.cause(cause) ->();
+    };
+
+fn clWrite(path: String, text: String): Unit =
+    handle (writeText(DiskPath.from(path), text)) with {
+        case IoFailure.cause(cause) ->();
+        case DisposeFailure ->();
+    };
+
+fn clRead(path: String): String =
+    handle (readText(DiskPath.from(path))) with {
+        case IoFailure.cause(cause) -> "<missing>";
+    };
+
+fn clClean(base: String): Unit {
+    let paths = clTree(base);
+    let mut index = paths.size;
+    while (index > 0) {
+        index = index - 1;
+        let path = DiskPath.from(paths.at(index).getOrElse(""));
+        handle (path.deleteIfExists()) with {
+            case IoFailure.cause(cause) ->();
+        };
+    }
+}
+
+fn clTree(root: String): ArrayList<String> {
+    if (not DiskPath.from(root).exists()) return ArrayList<String>.empty();
+    return handle (clTreeUnit(root)) with {
+        case IoFailure.cause(cause) -> ArrayList<String>.empty();
+    };
+}
+
+fn clTreeUnit(root: String): ArrayList<String> performs IoFailure {
+    let items = DiskPath.from(root).walk();
+    let paths = ArrayList<String>.empty();
+    for (let item in items) paths.add(item.toString());
+    return paths;
+}

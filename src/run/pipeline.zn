@@ -66,7 +66,7 @@ public type PipelineOutcome =
     | Preview(name: String, plan: ArrayList<PlanEntry>)
     | Declined(name: String, plan: ArrayList<PlanEntry>)
     | Halted(failure: RunFailure, recorded: Boolean, warning: Option<String>)
-    | Help(name: String);
+    | Help(name: String, source: String, description: String);
 
 /// What happened when the metadata was written after a run.
 type RecordResult =(recorded: Boolean, warning: Option<String>);
@@ -153,7 +153,11 @@ fn runChecked(
 ): PipelineOutcome {
     let bound = bindParams(script, args);
     return match (bound) {
-        case BindOutcome.ShowHelp() -> PipelineOutcome.Help(name);
+        case BindOutcome.ShowHelp() -> PipelineOutcome.Help(
+            name,
+            rawSource,
+            script.description
+        );
         case BindOutcome.ArgumentRejected(parameter, message) -> PipelineOutcome.Halted(
             RunFailure.UsageRejected(name, parameter, message),
             false,
@@ -293,14 +297,14 @@ fn executePlan(
     }
     if (options.dryRun) {
         if (plan.size == 0) {
-            console.print("Nothing to do.");
+            console.out("Nothing to do.");
         } else {
-            console.print(confirmationSummary(plan, plan.size));
-            console.print("Dry run: nothing was executed.");
+            console.out(confirmationSummary(plan, plan.size));
+            console.out("Dry run: nothing was executed.");
         }
         return PipelineOutcome.Preview(name, plan);
     }
-    if (plan.size == 0) console.print("Nothing to do.");
+    if (plan.size == 0) console.out("Nothing to do.");
     if (needsConfirmation(plan) and not options.assumeYes) {
         if (not console.isInteractive()) {
             return PipelineOutcome.Halted(
@@ -312,7 +316,7 @@ fn executePlan(
                 Option<String>.None()
             );
         }
-        console.print(confirmationSummary(plan, 5));
+        console.err(confirmationSummary(plan, 5));
         let answer = console.ask("Run this plan? [y/N] ");
         if (not affirmative(answer.getOrElse(""))) {
             return PipelineOutcome.Declined(name, plan);
@@ -433,7 +437,7 @@ fn stateIsNewer(state: MetaState): Boolean =
 
 fn warn(console: &Console, record: RecordResult): Unit =
     match (record.warning) {
-        case Option.Some(message) -> console.print("warning: " + message);
+        case Option.Some(message) -> console.err("warning: " + message);
         case Option.None() ->();
     };
 
