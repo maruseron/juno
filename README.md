@@ -1,172 +1,144 @@
 # Juno
 
-Juno is a small scripting language for file system work. You write short scripts that
-move, rename, copy, read, and check files. You can also write logic on top of that work:
-conditions, iteration over file lists with `map`, `filter`, and `fold`, and small
-transformations.
+Juno is a small scripting language for file system work, bundled with a catalog that
+keeps your scripts in one place. You write a short script, register it once, and run it
+by name from anywhere, without hunting for the folder it lives in.
 
-One program holds the whole toolchain and the language runtime. The build contains the
-scanner, parser, analyzer, interpreter, executor, catalog, and command-line front end.
+I built it because I kept having to flip a game between DX11 and DX12 by editing a config
+file, and I wanted that to be one command. It grew a little from there.
 
-Juno is written in Zeron.
+```juno
+script clean_logs "Delete logs older than N days"
 
-## Motivation
+param dir: Path = "."
+param days: Int = 30
 
-1. **File system work with logic.** The main job is general file system work. The
-   language exists so a script can decide what to do, not only repeat fixed commands.
-2. **One program.** The scanner, the parser, the analyzer, and the interpreter ship
-   together. A user installs one program and gets the language, the runtime, and the
-   catalog. There is no separate compiler step and no toolchain to assemble.
-3. **A central script catalog.** Scripts are registered. A user can ask which scripts
-   exist, read what each one does, and run one. The catalog is part of the program, not a
-   folder the user must remember.
-4. **Small, pure, and pipeline oriented.** The language should stay small. Values do not
-   change. Work is a chain of steps that pass a value from one step to the next. The
-   shape of a script should show its data flow.
+def stale(f: File) -> Bool =
+  f.ext is "log" and f.modified < now() - days.days
 
-## Parts
-
-| Part | Job | Status |
-| --- | --- | --- |
-| Scanner | Turns source text into tokens. | Implemented |
-| Parser | Turns tokens into a syntax tree. | Implemented |
-| Analyzer | Checks names, types, and effects before a script runs. | Implemented |
-| Interpreter | Evaluates a checked script and builds a plan of file changes. | Implemented |
-| Executor | Runs the plan against the disk. | Implemented |
-| Host facades | Tiny Java bridge for host file facts, copy/move, hashing, and terminal detection. | Implemented |
-| Catalog | Stores, lists, inspects, and runs scripts. | Implemented |
-| Command line | Reads command-line arguments and dispatches catalog commands. | Implemented |
-
-The planned path-conflict checks in the analyzer are not implemented yet.
-
-## Status
-
-Working prototype. The five-stage language pipeline, the plan executor, the catalog
-store operations, the run pipeline, and the command-line front end are implemented and
-tested. `src/juno.zn` reads the arguments and hands them to `cliMain`.
-
-## Usage
-
-```sh
-juno add ./clean_logs.juno          # check the script and register it
-juno list                           # show the scripts, badges, and state
-juno show clean_logs                # description, params, footprints, source
-juno run --dry-run clean_logs --dir ./logs --days 7
-juno run clean_logs --dir ./logs --days 7
-juno run clean_logs --help          # the script's params and defaults
-juno remove clean_logs              # move it into the catalog's .removed/
-juno verify                         # report catalog problems
-juno refresh                        # rebuild metadata from the sources
-juno version                        # print the program version
-juno help run                       # one command's help
+dir |> files recursive = true |> filter stale |> map delete
 ```
 
-A param is a flag after the script name: `--days 7` or `--days=7`. Juno's own flags come
-before the name, so `juno run --dry-run clean_logs --days 7` gives the script the flag
-`--days`. The catalog root comes from `--root`, then `JUNO_HOME`, then `~/.juno`.
+```sh
+juno add ./clean_logs.juno
+juno run --dry-run clean_logs --dir ./logs --days 7    # see what it would do
+juno run clean_logs --dir ./logs --days 7              # then do it
+```
 
-The [guide](docs/guide.md) walks through the language and the concepts.
+## What you get
 
-## Exit status
+- **A small language.** Values don't change and there are no loops. Scripts fits on one
+  screen. You build transformation pipelines with `map`, `filter` and `fold`, and you branch with
+  `if` and `match`. The ever-gracious pipe operator (`|>`) helps you with this.
+- **Checked before it runs.** Names, types and effects are verified up front, so a typo
+  can't leave you halfway through a delete.
+- **Plans instead of side effects.** A step like `delete`, `write`, `copy` or `move`
+  doesn't touch the disk. It adds an entry to a plan, and the plan runs after your script
+  has finished thinking. By default, Juno will ask before it deletes anything.
+- **Badges for what a script can do.** The analyzer works out whether a script reads,
+  writes, moves or deletes, so `juno list` can warn you before you run something. You
+  never write effects yourself; they're inferred by the static analyzer.
+- **Single program.** The scanner, parser, analyzer, interpreter, executor and catalog all
+  ship together. There's no separate compile step.
 
-| Code | Meaning | Examples |
-| --- | --- | --- |
-| 0 | Success | `--dry-run`, "nothing to do", `help` |
-| 1 | Run failed | the executor stopped partway |
-| 2 | Usage error | a bad flag, a bad param value, an unknown command |
-| 3 | Script rejected | an analysis or evaluation error |
-| 4 | Refused | no terminal to confirm, the user declined, a plan that the analysis did not predict |
-| 5 | Catalog error | not found, a name collision, an invalid name, `verify` findings |
+## Using it
 
-A usage error prints one line and a hint on stderr. Data a command produces goes to
-stdout; diagnostics, warnings, and the confirmation prompt go to stderr.
+```sh
+juno add ./clean_logs.juno      # check the script and register it
+juno list                       # scripts, badges, and whether their metadata is current
+juno show clean_logs            # description, params, what it can touch, and the source
+juno run clean_logs --help      # the script's own params and defaults
+juno remove clean_logs          # moves it into the catalog's .removed/ folder
+juno verify                     # report anything odd in the catalog
+juno refresh                    # rebuild metadata from the stored sources
+juno help run                   # help for one command
+```
+
+Script params are flags after the script's name: `--days 7` or `--days=7`. Juno's own
+flags go *before* the name, so `juno run --dry-run clean_logs --days 7` passes `--days` to
+the script and `--dry-run` to Juno.
+
+When a plan would delete, move or overwrite something, `juno run` asks first. If there's
+no terminal to answer, it refuses unless you pass `--yes`.
+
+The catalog lives in `~/.juno` by default. Point it somewhere else with `JUNO_HOME` or
+`--root`, in that order of increasing priority.
+
+### Exit status
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, including `--dry-run`, "nothing to do" and `help` |
+| 1 | The run failed partway |
+| 2 | Usage error (bad flag, bad param value, unknown command) |
+| 3 | The script was rejected by analysis or evaluation |
+| 4 | Refused: no terminal to confirm, you declined, or the plan did something the analysis didn't predict |
+| 5 | Catalog error (not found, name collision, invalid name, `verify` findings) |
+
+Output you might want to pipe goes to stdout. Warnings, errors and the confirmation prompt
+go to stderr.
+
+## Install
+
+Grab a package (I'll ship releases at some point?), unpack it, and run `bin/juno` (or
+`bin\juno.cmd` on Windows). You only need Java 25 or later on your `PATH`. You don't
+need Zeron or a JDK to *use* Juno.
+
+To build a package yourself, see [docs/packaging.md](docs/packaging.md).
+
+## Building from source
+
+Juno is written in [Zeron](https://github.com/maruseron/zeron) and builds with Zeron
+0.11.0 and JDK 25 or later.
+
+The Zeron standard library doesn't expose a few things Juno needs: a file's size and
+modification time, copy and move, a content hash, and a "is there a terminal?" check.
+Those come from two tiny Java facades in `java/juno/host/`. Zeron has no pre-build hook,
+so use the wrapper scripts, which compile the facades and then forward to `zeron`:
+
+```sh
+./build.sh            # POSIX: build
+./build.sh test       # POSIX: run the tests
+./build.ps1           # Windows PowerShell: build
+./build.ps1 test      # Windows PowerShell: run the tests
+```
+
+`zeron run` doesn't pass arguments through, so to try the built program, start it with
+`java` and point the classpath at the build output, the facade classes and Zeron's `lib`
+folder:
+
+```sh
+java -cp "dist:java/classes:<zeron-home>/lib/*" juno list          # POSIX
+java -cp "dist;java/classes;<zeron-home>/lib/*" juno list          # Windows
+```
+
+## Rough edges
+
+Juno does what I wanted it to, and it has limits worth knowing about:
+
+- **A plan isn't a transaction.** The executor stops at the first failing step. Steps that
+  already ran stay done.
+- **Overwrites aren't atomic.** A write over an existing file replaces it in place, so a
+  crash in the middle can leave it truncated.
+- **No path-conflict checks yet.** The analyzer doesn't catch a plan that writes the same
+  file twice, or deletes something it later moves.
 
 ## Editor support
 
-[editors/vscode](editors/vscode/README.md) holds a small VS Code extension for `.juno`
-files. It adds syntax highlighting, `--` comment toggling, and bracket behavior. Try it
-from a checkout with `code --extensionDevelopmentPath=editors/vscode sample_scripts`.
-
-## Documents
-
-- [docs/](docs/README.md) - index of all documentation.
-- [docs/guide.md](docs/guide.md) - the guide: what Juno is, its concepts, and a first script.
-- [docs/language.md](docs/language.md) - language goals, the implemented surface, and deferred scope.
-- [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the command line.
-- [docs/catalog.md](docs/catalog.md) - the catalog: how scripts are stored, found, and run.
-- [docs/packaging.md](docs/packaging.md) - the package: what ships, what a user needs, and how to build it.
-- [docs/grammar.ebnf](docs/grammar.ebnf) - the grammar the parser implements.
-
-## Build
-
-The project uses Zeron 0.11.0 and needs JDK 25 or later.
-
-The interpreter needs four file facts that the Zeron standard library does not expose:
-name, extension, size, and modification time. The executor needs copy and move. The catalog
-needs a content hash and a terminal check. They get them through two small Java facades in
-`java/juno/host/`, declared to Zeron in `src/juno/host/`.
-
-Zeron does not compile Java sources, and its manifest has no pre-build hook.
-`java-sources` only attaches them for editor navigation. Run the wrapper script for the
-platform; it compiles the facades and then forwards to Zeron.
+[editors/vscode](editors/vscode/README.md) has a small VS Code extension for `.juno` files:
+syntax highlighting, `--` comment toggling and bracket handling. Try it from a checkout:
 
 ```sh
-./build.ps1          # Windows PowerShell: compile facades, then zeron build
-./build.ps1 test     # compile facades, then zeron test
-./build.ps1 run      # compile facades, then zeron run
+code --extensionDevelopmentPath=editors/vscode sample_scripts
 ```
 
-```sh
-./build.sh           # POSIX: compile facades, then zeron build
-./build.sh test      # compile facades, then zeron test
-```
+`sample_scripts/` also has the script that started all this, `swap_to_dx11`.
 
-With no arguments, each script runs `zeron build`. Any argument is passed through to
-`zeron`, so a command cannot skip the facade compile.
+## Docs
 
-`zeron run` starts `main` in `src/juno.zn` but does not pass arguments through. To give
-Juno arguments, build first and then start the built classes with `java`. Point the
-classpath at the output folder, the facade classes, and the Zeron `lib` folder
-(`<zeron-home>` is the folder that holds Zeron's `bin/` and `lib/`):
-
-```sh
-# POSIX
-./build.sh
-java -cp "dist:java/classes:<zeron-home>/lib/*" juno list
-```
-
-```powershell
-# Windows PowerShell
-./build.ps1
-java -cp "dist;java/classes;<zeron-home>/lib/*" juno list
-```
-
-The wrapper scripts keep the Java surface from falling behind: every Zeron command
-recompiles the tiny facades first. Juno code uses the Zeron standard library and the two
-facades. The only Java it names directly is `java.lang.System`, for the clock, the user
-home, and the error stream. The facades are called without `unsafe`.
-
-The manifest is `zeron.toml`. The entry file is `src/juno.zn`.
-
-## Packaging
-
-[package.sh](package.sh) (POSIX) and [package.ps1](package.ps1) (Windows) build a
-ready-to-run package under `build/juno/` and one archive next to it:
-`build/juno-<version>.tar.gz` or `build/juno-<version>.zip`. The package holds
-`lib/juno.jar`, the Zeron runtime jars, the compiled Zeron standard library, the docs,
-and two launchers: `bin/juno` and `bin/juno.cmd`.
-
-A user needs Java 25 or later on `PATH`, unpacks the archive, and runs `bin/juno` (or
-`bin\juno.cmd`). Zeron and the JDK are not needed. `juno version` prints the program
-version. See [docs/packaging.md](docs/packaging.md) for the full story.
-
-## Documentation
-
-The [guide](docs/guide.md) mirrors the shape of this file: a first script, the design
-philosophy, the language features, the concepts, and how to get started.
-
-The [architecture document](docs/architecture.md) covers the five stages, the plan, the
-host boundary, and the command line.
-
-The [catalog document](docs/catalog.md) covers names, storage, the metadata file, the
-store operations, and the run pipeline.
+- [Guide](docs/guide.md): what Juno is, its ideas, and a first script
+- [Language](docs/language.md): the implemented surface and what's deliberately left out
+- [Architecture](docs/architecture.md): the five stages, the plan, the Java boundary, the CLI
+- [Catalog](docs/catalog.md): names, storage, metadata, and the run pipeline
+- [Packaging](docs/packaging.md): what ships and how to build it
+- [Grammar](docs/grammar.ebnf): the grammar the parser implements
