@@ -1,6 +1,7 @@
 # Zeron build output
 dist/
 target/
+build/
 java/classes/*
 
 # Generated classes

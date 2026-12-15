@@ -68,6 +68,7 @@ public fn dispatch(invocation: Invocation, env: Env, console: &Console): Outcome
         case Command.RemoveScript(name) -> dispatchRemove(env, name, console);
         case Command.VerifyCatalog() -> dispatchVerify(env, console);
         case Command.RefreshCatalog() -> dispatchRefresh(env, console);
+        case Command.Version() -> dispatchVersion(console);
         case Command.RunScript(options, name, args) ->
             dispatchRun(env, options, name, args, console);
         case Command.Help(topic) -> dispatchHelp(topic, console);
@@ -361,6 +362,11 @@ fn refusedOutcome(name: String, message: String, console: &Console): Outcome {
 // ---------------------------------------------------------------------------
 // Help and errors
 // ---------------------------------------------------------------------------
+fn dispatchVersion(console: &Console): Outcome {
+    console.out("juno " + programVersion());
+    return Outcome.Succeeded();
+}
+
 fn dispatchHelp(topic: Option<String>, console: &Console): Outcome =
     match (topic) {
         case Option.None() -> printGeneralHelp(console);

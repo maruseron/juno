@@ -185,6 +185,7 @@ public fn bareCommandsTakeNoArguments(): Unit performs TestFailure {
     assertEquals("list", clCommandName(clParsed(clArgs("list")).command), "list");
     assertEquals("verify", clCommandName(clParsed(clArgs("verify")).command), "verify");
     assertEquals("refresh", clCommandName(clParsed(clArgs("refresh")).command), "refresh");
+    assertEquals("version", clCommandName(clParsed(clArgs("version")).command), "version");
     assertContains(clRejected(clArgs("list", "extra")), "no arguments", "list is bare");
 }
 
@@ -816,6 +817,7 @@ fn clCommandName(command: Command): String =
         case Command.RemoveScript(name) -> "remove";
         case Command.VerifyCatalog() -> "verify";
         case Command.RefreshCatalog() -> "refresh";
+        case Command.Version() -> "version";
         case Command.RunScript(options, name, args) -> "run";
         case Command.Help(topic) -> "help";
     };

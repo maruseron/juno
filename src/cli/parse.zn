@@ -16,6 +16,7 @@ public type Command =
     | RemoveScript(name: String)
     | VerifyCatalog
     | RefreshCatalog
+    | Version
     | RunScript(options: RunOptions, name: String, args: ArrayList<String>)
     | Help(topic: Option<String>);
 
@@ -105,6 +106,7 @@ fn commandAt(root: Option<String>, args: ArrayList<String>, index: Int): ParseOu
     if (command == "remove") return parseRemove(root, args, start);
     if (command == "verify") return parseVerify(root, args, start);
     if (command == "refresh") return parseRefresh(root, args, start);
+    if (command == "version") return parseVersion(root, args, start);
     if (command == "run") return parseRun(root, args, start);
     if (command == "help") return parseHelp(root, args, start);
     return ParseOutcome.ParseRejected(
@@ -177,6 +179,15 @@ fn parseRefresh(root: Option<String>, args: ArrayList<String>, start: Int): Pars
         case NoArgsOk() -> parsed(root, Command.RefreshCatalog());
         case NoArgsHelp() -> helpFor(root, "refresh");
         case NoArgsProblem(problem) -> rejectFor(problem, "refresh");
+    };
+}
+
+fn parseVersion(root: Option<String>, args: ArrayList<String>, start: Int): ParseOutcome {
+    let checked = noArguments(args, start, "version");
+    return match (checked) {
+        case NoArgsOk() -> parsed(root, Command.Version());
+        case NoArgsHelp() -> helpFor(root, "version");
+        case NoArgsProblem(problem) -> rejectFor(problem, "version");
     };
 }
 

@@ -289,6 +289,7 @@ public fn generalHelp(): ArrayList<String> {
     out.add("  refresh                         rebuild metadata");
     out.add("  run [--yes] [--dry-run] <name> [args]");
     out.add("                                  run a script");
+    out.add("  version                         show the program version");
     out.add("  help [command]                  show help");
     out.add("");
     out.add("global options:");
@@ -312,6 +313,7 @@ public fn commandHelp(topic: String): Option<ArrayList<String>> {
             "Run a script. Flags before the name belong to Juno; after the name they belong to the script."
         )
     );
+    if (topic == "version") return Option.Some(helpLines("version", "version", "Show the program version."));
     if (topic == "help") return Option.Some(helpLines("help", "help [command]", "Show general or command help."));
     return Option<ArrayList<String>>.None();
 }

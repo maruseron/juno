@@ -188,6 +188,20 @@ def firstLine(f: File) -> Str =
   }
 ```
 
+`match` also tells files from folders. A `File` value has `kind`, which is a `FileKind`:
+`File` or `Directory`. The two arms cover every case, so an entry list can keep files
+alone:
+
+```text
+let filesOnly = filter(items,  -> match f.kind { File -> true, Directory -> false })
+```
+
+Or it can label each entry:
+
+```text
+map(items,  -> match f.kind { File -> f.name + ": file", Directory -> f.name + ": directory" })
+```
+
 A script may also be a query: an action that changes nothing and returns a value. `run`
 prints that value. A scalar prints on one line, a list prints one item per line, and a
 record prints one `field: value` per line. `--dry-run` prints it too, because a query

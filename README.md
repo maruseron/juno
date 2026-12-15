@@ -57,6 +57,7 @@ juno run clean_logs --help          # the script's params and defaults
 juno remove clean_logs              # move it into the catalog's .removed/
 juno verify                         # report catalog problems
 juno refresh                        # rebuild metadata from the sources
+juno version                        # print the program version
 juno help run                       # one command's help
 ```
 
@@ -87,6 +88,7 @@ stdout; diagnostics, warnings, and the confirmation prompt go to stderr.
 - [docs/language.md](docs/language.md) - language goals, the implemented surface, and deferred scope.
 - [docs/architecture.md](docs/architecture.md) - the pipeline, the plan, the host boundary, and the command line.
 - [docs/catalog.md](docs/catalog.md) - the catalog: how scripts are stored, found, and run.
+- [docs/packaging.md](docs/packaging.md) - the package: what ships, what a user needs, and how to build it.
 - [docs/grammar.ebnf](docs/grammar.ebnf) - the grammar the parser implements.
 
 ## Build
@@ -139,6 +141,18 @@ facades. The only Java it names directly is `java.lang.System`, for the clock, t
 home, and the error stream. The facades are called without `unsafe`.
 
 The manifest is `zeron.toml`. The entry file is `src/juno.zn`.
+
+## Packaging
+
+[package.sh](package.sh) (POSIX) and [package.ps1](package.ps1) (Windows) build a
+ready-to-run package under `build/juno/` and one archive next to it:
+`build/juno-<version>.tar.gz` or `build/juno-<version>.zip`. The package holds
+`lib/juno.jar`, the Zeron runtime jars, the compiled Zeron standard library, the docs,
+and two launchers: `bin/juno` and `bin/juno.cmd`.
+
+A user needs Java 25 or later on `PATH`, unpacks the archive, and runs `bin/juno` (or
+`bin\juno.cmd`). Zeron and the JDK are not needed. `juno version` prints the program
+version. See [docs/packaging.md](docs/packaging.md) for the full story.
 
 ## Documentation
 

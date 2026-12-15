@@ -9,6 +9,7 @@ This folder holds the design of Juno. Each document has one job.
 | [grammar.ebnf](grammar.ebnf) | The grammar the parser implements, in ISO/IEC 14977 EBNF. |
 | [architecture.md](architecture.md) | The implemented pipeline, the plan, the host boundary, and the command line. |
 | [catalog.md](catalog.md) | Catalog names, storage, metadata, store operations, and the run pipeline. |
+| [packaging.md](packaging.md) | The package: what ships, what a user needs, install and upgrade, and how to build it. |
 
 ## Rules for these documents
 

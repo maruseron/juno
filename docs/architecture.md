@@ -25,8 +25,8 @@ stops when it finds an error, so a later stage receives valid input only.
 - **No user build step.** The program scans and parses when the user runs a script.
 - **Early errors.** The analyzer catches a broken script before it touches a file. A
   script that deletes files must not fail halfway because of a typo.
-- **One version.** The language, the runtime, and the catalog are meant to ship together,
-  so they cannot get out of step.
+- **One version.** The language, the runtime, and the catalog ship together in one
+  package (see [packaging.md](packaging.md)), so they cannot get out of step.
 
 ## The plan
 
@@ -260,6 +260,7 @@ the arguments and calls `cliMain`.
 | `juno add <path>` | Check and register a script. The same content is a no-op; `--replace` accepts a change. |
 | `juno verify` | Report findings for every registered script without writing. |
 | `juno refresh` | Rebuild catalog metadata from the current sources. |
+| `juno version` | Print the program version. |
 | `juno remove <name>` | Move a script's source and metadata to `.removed/`. |
 | `juno help [command]` | Show general help or one command's help. |
 

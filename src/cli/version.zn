@@ -1,0 +1,4 @@
+package cli;
+
+/// The program version. The packaging scripts read this line to name the archive.
+public fn programVersion(): String = "0.1.0";
