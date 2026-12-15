@@ -97,7 +97,8 @@ are settled for it.
 - **Calls.** `f(x)` and `f x` are the same call.
 - **Conditionals.** `if cond then a else b` is an expression. Both branches return the
   same type.
-- **Local values.** `let name = expr in body` names a value inside a function.
+- **Local values.** `let name = expr in body` names a value inside an expression. A
+  top-level `let name = expr` before the action names a value once for the whole script.
 - **Short functions.** `\x -> expr`, or `\x, y -> expr`. The types come from the place
   where the function is used.
 - **Records.** `{ path: Path, size: Int }` is a type, `{ path = p, size = 3 }` is a
@@ -116,7 +117,8 @@ are settled for it.
   not the catalog.
 - **Required params.** A param with no default must be supplied. A param with a default
   may be omitted. `--help` is handled before binding, so it works with missing required
-  params.
+  params. A default may use a def and the params declared before it. A default that
+  uses a later param, or itself, is an error.
 - **Command flags.** `--yes`, `--dry-run`, and `--help` belong to the run command, not to
   a script. A script param may not use those names.
 - **Output.** `run` prints the value of a query as text. A scalar prints on one line, a
@@ -126,6 +128,10 @@ are settled for it.
   `Result` prints the item or `error: <message>`. A `Unit` action with no plan prints
   `Nothing to do.`. A plan prints its entries and the status line; a value follows the
   plan when the action gives one.
+- **Named values.** A top-level `let name = expr` before the action names a computed
+  value once. It may use params, defs, and earlier named values. A named value may bind
+  a `Unit` step, as `let saved = write(out, text)`: its plan entry comes before the
+  action's. The effect of every named value counts in the footprint.
 - **One script is one unit.** A script cannot call another script.
 - **File name.** A script is a `<name>.juno` file. The file name is the script name.
 

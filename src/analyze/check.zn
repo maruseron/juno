@@ -107,15 +107,17 @@ fn checkScript(script: Script, errors: &ArrayList<AnalyzeError>): CheckedScript 
     for (let item in script.defs) {
         addBinding(scope, defBinding(item, errors), item.line, item.column, errors);
     }
+    // A param joins the scope one at a time, so a default sees only the params declared
+    // before it. A default that names a later param is an error here, not at run time.
+    let params = ArrayList<CheckedParam>.empty();
+    let mut index = 0;
     for (let item in script.params) {
         addBinding(scope, paramBinding(item, errors), item.line, item.column, errors);
-    }
-
-    let params = ArrayList<CheckedParam>.empty();
-    for (let item in script.params) {
         let kind = bindingOf(scope, item.name).kind;
-        let value = checkParamDefault(item, kind, scope, errors);
+        let later = laterParamNames(script.params, index);
+        let value = checkParamDefault(item, kind, scope, later, errors);
         params.add(CheckedParam.new(item.name, kind, value));
+        index = index + 1;
     }
 
     let checkedDefs = ArrayList<CheckedDef>.empty();
@@ -200,10 +202,11 @@ fn checkParamDefault(
     item: ParamDecl,
     kind: ValueType,
     scope: &ArrayList<Binding>,
+    later: ArrayList<String>,
     errors: &ArrayList<AnalyzeError>
 ): Option<Checked> =
     match (item.value) {
-        case Option.Some(node) -> checkDefaultNode(item, kind, node, scope, errors);
+        case Option.Some(node) -> checkDefaultNode(item, kind, node, scope, later, errors);
         case Option.None() -> Option<Checked>.None();
     };
 
@@ -212,8 +215,10 @@ fn checkDefaultNode(
     kind: ValueType,
     node: Node,
     scope: &ArrayList<Binding>,
+    later: ArrayList<String>,
     errors: &ArrayList<AnalyzeError>
 ): Option<Checked> {
+    reportForwardNames(item, node, later, errors);
     let checked = checkExpression(node, scope, Option.Some(kind), errors);
     checkSame(
         checked.kind,
@@ -224,6 +229,118 @@ fn checkDefaultNode(
         errors
     );
     return Option.Some(checked);
+}
+
+/// Reports a name in a param default that belongs to a later param, or to the param
+/// itself.
+fn reportForwardNames(
+    item: ParamDecl,
+    node: Node,
+    later: ArrayList<String>,
+    errors: &ArrayList<AnalyzeError>
+): Unit {
+    let used = ArrayList<String>.empty();
+    namesUsed(node, used);
+    for (let name in used) {
+        if (name == item.name) {
+            addError(
+                errors,
+                "the default of \"" + item.name + "\" uses \"" + name + "\" itself",
+                item.line,
+                item.column
+            );
+        } else if (isLaterName(later, name)) {
+            addError(
+                errors,
+                "the default of \"" + item.name + "\" uses \"" + name
+                    + "\", which is declared after it",
+                item.line,
+                item.column
+            );
+        }
+    }
+}
+
+/// The names of the params declared after the param at `index`.
+fn laterParamNames(params: ArrayList<ParamDecl>, index: Int): ArrayList<String> {
+    let names = ArrayList<String>.empty();
+    let mut position = 0;
+    for (let item in params) {
+        if (position > index) names.add(item.name);
+        position = position + 1;
+    }
+    return names;
+}
+
+fn isLaterName(names: ArrayList<String>, name: String): Boolean {
+    for (let item in names) {
+        if (item == name) return true;
+    }
+    return false;
+}
+
+/// Collects every name an expression uses, so a param default can be checked for a name
+/// that is not in scope yet.
+fn namesUsed(node: Node, out: &ArrayList<String>): Unit =
+    match (node.expr) {
+        case Expr.IntValue(value) -> ();
+        case Expr.FloatValue(value) -> ();
+        case Expr.StrValue(value) -> ();
+        case Expr.BoolValue(value) -> ();
+        case Expr.UnitValue() -> ();
+        case Expr.Name(name) -> addName(name, out);
+        case Expr.Call(callee, args) -> namesUsedInCall(callee, args, out);
+        case Expr.FieldRead(target, name) -> namesUsed(target, out);
+        case Expr.FieldCall(target, name, args) -> namesUsedInCall(target, args, out);
+        case Expr.Binary(op, left, right) -> namesUsedInPair(left, right, out);
+        case Expr.Pipe(left, right) -> namesUsedInPair(left, right, out);
+        case Expr.Negate(operand) -> namesUsed(operand, out);
+        case Expr.Not(operand) -> namesUsed(operand, out);
+        case Expr.If(condition, whenTrue, whenFalse) ->
+            namesUsedInIf(condition, whenTrue, whenFalse, out);
+        case Expr.Let(name, declared, value, body) -> namesUsedInPair(value, body, out);
+        case Expr.Lambda(params, body) -> namesUsed(body, out);
+        case Expr.ListValue(items) -> namesUsedInItems(items, out);
+        case Expr.RecordValue(fields) -> namesUsedInFields(fields, out);
+        case Expr.Match(value, arms) -> namesUsedInMatch(value, arms, out);
+    };
+
+fn addName(name: String, out: &ArrayList<String>): Unit {
+    out.add(name);
+}
+
+fn namesUsedInPair(left: Node, right: Node, out: &ArrayList<String>): Unit {
+    namesUsed(left, out);
+    namesUsed(right, out);
+}
+
+fn namesUsedInCall(target: Node, args: ArrayList<Arg>, out: &ArrayList<String>): Unit {
+    namesUsed(target, out);
+    for (let arg in args) namesUsed(argNode(arg), out);
+}
+
+fn namesUsedInIf(
+    condition: Node,
+    whenTrue: Node,
+    whenFalse: Node,
+    out: &ArrayList<String>
+): Unit {
+    namesUsed(condition, out);
+    namesUsed(whenTrue, out);
+    namesUsed(whenFalse, out);
+}
+
+fn namesUsedInItems(items: ArrayList<Node>, out: &ArrayList<String>): Unit {
+    for (let item in items) namesUsed(item, out);
+}
+
+fn namesUsedInFields(fields: ArrayList<FieldValue>, out: &ArrayList<String>): Unit {
+    for (let item in fields) namesUsed(item.value, out);
+}
+
+fn namesUsedInMatch(value: Node, arms: ArrayList<MatchArm>, out: &ArrayList<String>): Unit {
+    namesUsed(value, out);
+    for (let arm in arms) namesUsed(arm.body, out);
 }
 
 fn paramBinding(item: ParamDecl, errors: &ArrayList<AnalyzeError>): Binding {

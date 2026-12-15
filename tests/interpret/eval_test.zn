@@ -285,6 +285,21 @@ public fn runsTheBodyOfTheChosenArmOnly(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Top-level values
+// ---------------------------------------------------------------------------
+/// Top-level values run in order before the action, and their steps join the plan.
+@Test
+public fn runsTopLevelValuesBeforeTheAction(): Unit performs TestFailure {
+    let outcome = runScript(
+        "script t \"d\"\n\nlet a = 1\nlet b = a + 2\nlet saved = copy(\"./a\", \"./b\")\n\nb\n"
+    );
+    noErrors(outcome);
+    assertEquals("3", show(outcome.value));
+    let entry = outcome.plan.at(0).getOrElse(PlanEntry.new(Spot.new(0, 0), PlanChange.Delete("")));
+    assertEquals("copy ./a ./b", entryText(entry));
+}
+
+// ---------------------------------------------------------------------------
 // The text for the user
 // ---------------------------------------------------------------------------
 @Test

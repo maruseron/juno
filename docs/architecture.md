@@ -201,6 +201,11 @@ footprint for the script and one for each def.
 - **A def may not reuse a built-in name.** Two meanings for one name would be a trap.
 - **A call needs a name.** Calling a stored function value waits for a later version.
   `map`, `filter`, and `fold` receive a function, and nothing calls one directly yet.
+- **A top-level value becomes a `let`.** `let name = expr` before the action folds into
+  nested `let` around the action, so the checked tree keeps one shape and the effect
+  walk needs no new case.
+- **A param default sees only earlier params.** A default that names a later param, or
+  the param itself, is rejected before the script is stored.
 
 ### Effect rules
 

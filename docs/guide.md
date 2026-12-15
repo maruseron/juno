@@ -161,6 +161,22 @@ def names(items: List File) -> List Str =
   let logs = filter(items, isLog) in map(logs, \f -> f.name)
 ```
 
+A top-level `let` names a value the whole script can use. A value that is a `Unit` step
+puts that step in the plan before the action. This script writes the names to a file and
+then returns a line of text. `run` prints the text after the plan:
+
+```text
+script report "Write the names and say how many"
+
+param dir: Path = "."
+
+let names = files(dir) |> map (\f -> f.name)
+let count = fold(names, 0, \acc, n -> acc + 1)
+let saved = write(dir.join("names.txt"), fold(names, "", \acc, n -> acc + n + "\n"))
+
+"wrote " + count.toString() + " names"
+```
+
 `match` reads a value that may be missing or may fail. `read(f)` gives a `Result`, so one
 arm handles the text and one arm handles the error:
 

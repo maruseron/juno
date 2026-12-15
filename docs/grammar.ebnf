@@ -58,15 +58,24 @@ scriptHeader = "script", IDENTIFIER, STRING ;
 blankLines = NEWLINE, { NEWLINE } ;
 
 (* Declarations. Params come before defs in the example. The grammar accepts any order;
-   the analyzer decides whether a def may use a param declared after it. *)
+   the analyzer decides whether a def may use a param declared after it.
+   A top-level "let" names a value once, between the declarations and the action. It may
+   use params, defs, and earlier top-level values. The parser folds these into nested
+   "let" around the action, so the checked tree has one shape.
+   A param default may use only params declared before it: a later param, or the param
+   itself, is an error. *)
 
 topLevelDeclaration = paramDeclaration
-                    | defDeclaration ;
+                    | defDeclaration
+                    | valueDeclaration ;
 
 paramDeclaration = "param", IDENTIFIER, ":", type, [ "=", expression ] ;
-
 defDeclaration = "def", IDENTIFIER, "(", [ parameterList ], ")", "->", type, "=",
                  [ blankLines ], expression ;
+valueDeclaration = "let", IDENTIFIER, "=", expression ;
+
+(* An action that begins with "let x = ... in ..." is an action, not a value
+   declaration: the parser reads "in" after the value and takes the rest as the action. *)
 
 parameterList = parameter, { ",", parameter } ;
 

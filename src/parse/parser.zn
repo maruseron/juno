@@ -24,6 +24,9 @@ public fn parse(tokens: ArrayList<Token>): ParseOutcome {
 // ---------------------------------------------------------------------------
 // The script
 // ---------------------------------------------------------------------------
+/// A top-level `let name = value`. The parser folds these into nested `let` around the
+/// action, so the checked tree has one shape.
+type TopValue = (name: String, value: Node, line: Int, column: Int);
 
 fn scriptFile(
     tokens: ArrayList<Token>,
@@ -37,6 +40,8 @@ fn scriptFile(
 
     let mut params = ArrayList<ParamDecl>.empty();
     let mut defs = ArrayList<DefDecl>.empty();
+    let mut values = ArrayList<TopValue>.empty();
+    let mut early: Option<Node> = Option<Node>.None();
     let mut running = true;
     while (running and not atEnd(tokens, position)) {
         let before = position[0];
@@ -45,6 +50,28 @@ fn scriptFile(
             params.add(paramDeclaration(tokens, position, errors));
         } else if (kind is TokenKind.KwDef) {
             defs.add(defDeclaration(tokens, position, errors));
+        } else if (kind is TokenKind.KwLet) {
+            let header = topValueDeclaration(tokens, position, errors);
+            if (kindAt(tokens, position) is TokenKind.KwIn) {
+                // `let x = ... in ...` is the action, not a top-level value.
+                advance(tokens, position);
+                let body = expression(tokens, position, errors);
+                early = Option.Some(
+                    Node.new(
+                        Expr.Let(
+                            header.name,
+                            Option<TypeRef>.None(),
+                            header.value,
+                            body
+                        ),
+                        header.line,
+                        header.column
+                    )
+                );
+                running = false;
+            } else {
+                values.add(header);
+            }
         } else {
             running = false;
         }
@@ -58,10 +85,37 @@ fn scriptFile(
         }
     }
 
-    let action = expression(tokens, position, errors);
+    let mut action = match (early) {
+        case Option.Some(node) -> node;
+        case Option.None() -> expression(tokens, position, errors);
+    };
     skipNewlines(tokens, position);
     expect(tokens, position, TokenKind.Eof(), errors);
+    let mut index = values.size - 1;
+    while (index >= 0) {
+        let item = values.at(index).getOrElse(TopValue.new("", action, 0, 0));
+        action = Node.new(
+            Expr.Let(item.name, Option<TypeRef>.None(), item.value, action),
+            item.line,
+            item.column
+        );
+        index = index - 1;
+    }
     return Script.new(nameToken.text, descriptionToken.text, params, defs, action);
+}
+
+/// `let name = value` at the top of a script, before the action.
+fn topValueDeclaration(
+    tokens: ArrayList<Token>,
+    position: &Array<Int>,
+    errors: &ArrayList<ParseError>
+): TopValue {
+    let start = peek(tokens, position);
+    expect(tokens, position, TokenKind.KwLet(), errors);
+    let nameToken = expectName(tokens, position, errors);
+    expect(tokens, position, TokenKind.Equal(), errors);
+    let value = expression(tokens, position, errors);
+    return TopValue.new(nameToken.text, value, start.line, start.column);
 }
 
 /// `param name: Type` or `param name: Type = value`.

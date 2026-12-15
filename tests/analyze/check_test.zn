@@ -324,6 +324,42 @@ public fn reportsTheEffectOfEveryArm(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Top-level values and param defaults
+// ---------------------------------------------------------------------------
+@Test
+public fn checksTopLevelValues(): Unit performs TestFailure {
+    let outcome = checked(
+        "script t \"d\"\n" +
+        "param dir: Path = \".\"\n" +
+        "\n" +
+        "def twice(n: Int) -> Int = n * 2\n" +
+        "\n" +
+        "let count = twice(2)\n" +
+        "let out = dir.join(\"out.txt\")\n" +
+        "\n" +
+        "write(out, count.toString())\n"
+    );
+    assertFalse(failed(outcome), problem(outcome));
+    assertEquals("Unit", show(scriptOf(outcome).kind));
+}
+
+/// A param default may use an earlier param, but not a later one or itself.
+@Test
+public fn rejectsAForwardReferenceInAParamDefault(): Unit performs TestFailure {
+    let forward = checked(
+        "script t \"d\"\nparam out: Path = dir.join(\"out.txt\")\nparam dir: Path = \".\"\n\nwrite(out, \"x\")\n"
+    );
+    assertTrue(failed(forward), "a default cannot use a later param");
+    assertContains(
+        problem(forward),
+        "the default of \"out\" uses \"dir\", which is declared after it"
+    );
+    let itself = checked("script t \"d\"\nparam x: Int = x + 1\n\n1\n");
+    assertTrue(failed(itself), "a default cannot use itself");
+    assertContains(problem(itself), "the default of \"x\" uses \"x\" itself");
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 

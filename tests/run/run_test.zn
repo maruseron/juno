@@ -433,6 +433,25 @@ public fn aQueryPrintsItsValue(): Unit performs TestFailure {
     rtClean(base);
 }
 
+/// A value that the action returns prints after a successful plan.
+@Test
+public fn aValueFollowsASuccessfulPlan(): Unit performs TestFailure {
+    let base = rtBase("run-value-plan");
+    let root = rtRoot(base);
+    let target = rtPosix(DiskPath.from(base).resolve("out.txt").toString());
+    let text =
+        "script writer \"d\"\n\nlet saved = write(\"" + target
+            + "\", \"hi\")\n\n\"wrote one\"\n";
+    rtAdd(base, root, "writer", text);
+    let console = FakeConsole.make(false, ArrayList<String>.empty());
+    let outcome =
+        runScript(root, "writer", ArrayList<String>.empty(), rtOptions(true, false), console);
+    assertTrue(rtIsFinished(outcome), "the plan ran");
+    assertTrue(rtSawLine(console.printed(), "wrote one"), "the value prints after the plan");
+    assertEquals("hi", rtRead(target));
+    rtClean(base);
+}
+
 // ---------------------------------------------------------------------------
 // Scripts
 // ---------------------------------------------------------------------------

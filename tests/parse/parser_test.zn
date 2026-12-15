@@ -259,6 +259,35 @@ public fn parsesEveryKindOfPattern(): Unit performs TestFailure {
 }
 
 // ---------------------------------------------------------------------------
+// Top-level values
+// ---------------------------------------------------------------------------
+/// Top-level `let` declarations fold into nested `let` around the action.
+@Test
+public fn parsesTopLevelValues(): Unit performs TestFailure {
+    let outcome = parsed(
+        "script t \"d\"\n" +
+        "\n" +
+        "let a = 1\n" +
+        "let b = a + 1\n" +
+        "\n" +
+        "b\n"
+    );
+    assertFalse(hasError(outcome), "top-level values must parse");
+    assertEquals(
+        "(let a = 1 in (let b = (+ a 1) in b))",
+        render(scriptOf(outcome).action)
+    );
+}
+
+/// An action that starts with `let x = ... in ...` is an action, not a top-level value.
+@Test
+public fn keepsALetActionAsTheAction(): Unit performs TestFailure {
+    let outcome = parsed("script t \"d\"\n\nlet x = 1 in x + 1\n");
+    assertFalse(hasError(outcome), "a let action must parse");
+    assertEquals("(let x = 1 in (+ x 1))", render(scriptOf(outcome).action));
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
